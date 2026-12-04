@@ -1,0 +1,45 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: pos
+      POSTGRES_PASSWORD: pos
+      POSTGRES_DB: ledger
+    ports:
+      - "5432:5432"
+    volumes:
+      # Runs once, only when the data volume is empty.
+      # After a schema change: docker compose down -v
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pos -d ledger"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Two identical, stateless replicas sharing one database (Level 1 requirement).
+  app1:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://pos:pos@db:5432/ledger
+      REPLICA_ID: app1
+    ports:
+      - "8001:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app2:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://pos:pos@db:5432/ledger
+      REPLICA_ID: app2
+    ports:
+      - "8002:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

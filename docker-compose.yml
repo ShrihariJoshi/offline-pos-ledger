@@ -1,45 +1,65 @@
+x-store: &store
+  STORE_ID: ${STORE_ID:-STORE-001}
+  # Development tokens, one per terminal. Real terminals would be provisioned with their own secrets.
+  TERMINAL_TOKENS: ${TERMINAL_TOKENS:-POS-001:dev-token-001,POS-002:dev-token-002,POS-003:dev-token-003,POS-004:dev-token-004,POS-005:dev-token-005,POS-006:dev-token-006,POS-007:dev-token-007,POS-008:dev-token-008}
+
 services:
-  db:
+  store-postgres:
     image: postgres:16
     environment:
-      POSTGRES_USER: pos
-      POSTGRES_PASSWORD: pos
-      POSTGRES_DB: ledger
+      POSTGRES_USER: edge
+      POSTGRES_PASSWORD: edge
+      POSTGRES_DB: store_edge
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
-      # Runs once, only when the data volume is empty.
-      # After a schema change: docker compose down -v
-      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
-      - pgdata:/var/lib/postgresql/data
+      - store-pgdata:/var/lib/postgresql/data
+    networks: [store-lan]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U pos -d ledger"]
+      test: ["CMD-SHELL", "pg_isready -U edge -d store_edge"]
       interval: 2s
       timeout: 3s
       retries: 30
 
-  # Two identical, stateless replicas sharing one database (Level 1 requirement).
-  app1:
-    build: .
+  store-edge:
+    build: ./store_edge
     environment:
-      DATABASE_URL: postgresql+psycopg://pos:pos@db:5432/ledger
-      REPLICA_ID: app1
+      <<: *store
+      DATABASE_URL: postgresql+psycopg://edge:edge@store-postgres:5432/store_edge
     ports:
-      - "8001:8000"
+      - "8000:8000"
+    networks: [store-lan, wan]
     depends_on:
-      db:
+      store-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  terminal-simulator:
+    build: ./terminal_simulator
+    environment:
+      <<: *store
+      EDGE_URL: http://store-edge:8000
+    networks: [store-lan]
+    depends_on:
+      store-edge:
         condition: service_healthy
 
-  app2:
-    build: .
-    environment:
-      DATABASE_URL: postgresql+psycopg://pos:pos@db:5432/ledger
-      REPLICA_ID: app2
-    ports:
-      - "8002:8000"
-    depends_on:
-      db:
-        condition: service_healthy
+  # Stands in for the central backend so a WAN outage is observable: the edge can reach it
+  # only through the wan network. It is never called while accepting POS events.
+  central-placeholder:
+    image: python:3.12-slim
+    command: ["python", "-m", "http.server", "8080"]
+    networks: [wan]
+
+networks:
+  # The in-store Ethernet: terminals, edge server and its database.
+  store-lan:
+  # The uplink towards the central backend. Disconnecting store-edge from it simulates a WAN outage.
+  wan:
 
 volumes:
-  pgdata:
+  store-pgdata:

@@ -1,0 +1,60 @@
+{
+  "config": {
+    "edge_url": "http://store-edge:8000",
+    "store_id": "STORE-001",
+    "seed": 1796405505,
+    "events_per_terminal": 2000,
+    "rate": 0.0,
+    "start": "2026-12-04T17:31:46.180691+00:00",
+    "interval_seconds": 30,
+    "retry_rate": 0.05,
+    "late_rate": 0.02,
+    "shuffle_window": 1,
+    "dependents_first": false,
+    "timeout": 10,
+    "report": null
+  },
+  "requests": 16830,
+  "unique_events": 16000,
+  "outcomes": {
+    "stored": 16830
+  },
+  "statuses": {
+    "201": 16000,
+    "200": 830
+  },
+  "outcomes_by_terminal": {
+    "POS-001": {
+      "stored": 2102
+    },
+    "POS-002": {
+      "stored": 2115
+    },
+    "POS-003": {
+      "stored": 2118
+    },
+    "POS-004": {
+      "stored": 2099
+    },
+    "POS-005": {
+      "stored": 2107
+    },
+    "POS-006": {
+      "stored": 2090
+    },
+    "POS-007": {
+      "stored": 2103
+    },
+    "POS-008": {
+      "stored": 2096
+    }
+  },
+  "retried_requests": 0,
+  "elapsed_seconds": 26.45,
+  "throughput_rps": 636.4,
+  "latency_ms": {
+    "p50": 9.65,
+    "p95": 22.62,
+    "p99": 57.95
+  }
+}

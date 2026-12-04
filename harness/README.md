@@ -13,3 +13,10 @@ Planned contents:
 - `query_load.py`: totals queried at 50 rps during ingest
 - `giftcard_stress.py`: 40 cards at 2-5 offline stores
 - `check.py`: invariant checker and SHA-256 rebuild comparison
+
+## Store edge (built)
+
+- `tests/`: whole-stack tests against `docker compose`: eight concurrent terminals,
+  concurrent duplicates, restarts, SIGKILL mid-stream, six-hour WAN outage.
+- `load_test.sh`: unthrottled eight-terminal run; writes `reports/load-*.json`
+  (throughput, p50/p95/p99) and `reports/load-*.stats.txt` (CPU, memory, DB connections).

@@ -1,0 +1,5 @@
+offline-pos-ledger-terminal-simulator-run-750df1c2a068 cpu=69.24% mem=44.18MiB / 3.827GiB
+offline-pos-ledger-store-edge-1 cpu=121.71% mem=58.89MiB / 3.827GiB
+offline-pos-ledger-store-postgres-1 cpu=24.14% mem=49.11MiB / 3.827GiB
+offline-pos-ledger-central-placeholder-1 cpu=0.19% mem=16.07MiB / 3.827GiB
+db_connections=10

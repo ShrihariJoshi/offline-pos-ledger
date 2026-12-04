@@ -1,36 +1,43 @@
 # offline-pos-ledger
 
-A central ledger for a chain of grocery stores whose POS terminals work offline
-and upload their events later. It counts every sale, return and void exactly
-once, keeps closed business days immutable, bounds offline gift-card overspend
-by a configurable limit, and merges loyalty points regardless of upload order.
+Offline-first POS ledger for a grocery chain. Each store runs a **Store Edge
+Server** that its eight POS terminals send every event to over the store LAN.
+The edge stores events durably and keeps accepting them while the WAN to the
+central backend is down. A **central ledger** (separate, earlier work) turns
+uploaded events into totals, gift-card and loyalty state.
 
-Design: [docs/DESIGN.md](docs/DESIGN.md)
+Store edge design: [docs/STORE_EDGE.md](docs/STORE_EDGE.md)
+Central ledger design: [central/docs/DESIGN.md](central/docs/DESIGN.md)
 
-## Run
+## Run the store
 
 ```bash
 docker compose up --build
-curl localhost:8001/health   # replica app1
-curl localhost:8002/health   # replica app2
+curl localhost:8000/health/ready
+curl localhost:8000/metrics
 ```
 
-After changing `db/schema.sql`, reset the database with `docker compose down -v`.
+This starts `store-postgres`, `store-edge`, a `terminal-simulator` that runs eight
+terminals and prints a report, and `central-placeholder`, which stands in for the
+central backend in WAN outage tests.
+
+## Tests
+
+```bash
+python -m venv .venv && .venv/bin/pip install -r store_edge/requirements.txt
+docker compose up -d --wait store-postgres
+(cd store_edge && ../.venv/bin/pytest)
+.venv/bin/python -m pytest terminal_simulator/tests
+.venv/bin/python -m pytest harness/tests
+./harness/load_test.sh
+```
 
 ## Layout
 
 ```
-app/        FastAPI service (ledger)
-db/         schema.sql, applied by Postgres on first start
-tests/      pytest suite against real Postgres
-harness/    generator, terminal simulator, load script, invariant checker
-docs/       design document
+store_edge/          FastAPI edge server, SQL migrations, API tests
+terminal_simulator/  eight simulated POS terminals
+harness/             whole-stack tests (restart, kill, WAN outage), load script, reports
+central/             central ledger service (own compose file: cd central && docker compose up)
+docs/                store edge design
 ```
-
-## Known limits
-
-_To be written._
-
-## With another week
-
-_To be written._
