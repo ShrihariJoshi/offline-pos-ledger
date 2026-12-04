@@ -96,6 +96,7 @@ services:
     environment: &central-env
       DATABASE_URL: postgresql+psycopg://central:central@central-db:5432/central
       STORE_TOKENS: ${STORE_TOKENS:-STORE-001:dev-store-token-001}
+      STORE_SETTINGS: '{"STORE-001": {"timezone": "Asia/Kolkata", "currency": "INR", "business_day_start": "02:00"}}'
     command: ["alembic", "upgrade", "head"]
     networks: [central]
     depends_on:
@@ -128,6 +129,28 @@ services:
     ports:
       - "8002:8000"
 
+  # Applies sale, return and void events to the ledger and daily totals. Safe to run more than one.
+  sales-ledger-worker:
+    build: *central-build
+    command: ["python", "-m", "app.sales_ledger"]
+    restart: unless-stopped
+    environment: *central-env
+    networks: [central]
+    depends_on:
+      central-migrate:
+        condition: service_completed_successfully
+
+  # Closes each store's business day at its local cutoff and freezes the totals. Safe to run more than one.
+  business-day-close-worker:
+    build: *central-build
+    command: ["python", "-m", "app.day_close"]
+    restart: unless-stopped
+    environment: *central-env
+    networks: [central]
+    depends_on:
+      central-migrate:
+        condition: service_completed_successfully
+
   # Single entry point for store edges; round-robins across the two replicas.
   central-lb:
     image: nginx:1.27-alpine
@@ -136,11 +159,13 @@ services:
     ports:
       - "8080:80"
     networks: [central, wan]
-    depends_on:
+    depends_on:  # restart: nginx resolves the replicas once, so it restarts when compose recreates one
       central-api-1:
         condition: service_healthy
+        restart: true
       central-api-2:
         condition: service_healthy
+        restart: true
 
 networks:
   # The in-store Ethernet: terminals, edge server and its database.

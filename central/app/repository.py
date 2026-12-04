@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import Connection, Row
 
@@ -51,3 +51,10 @@ def record_counts(conn: Connection, batch: EventBatch, new_events: int, duplicat
         .values(new_events=new_events, duplicate_events=duplicate_events)
         .returning(*ingestion_batches.c)
     ).one()
+
+
+def create_processing_job(conn: Connection, store_id: str, batch_id: UUID, processor_name: str) -> None:
+    conn.execute(
+        text("INSERT INTO processing_jobs (store_id, batch_id, processor_name) VALUES (:store_id, :batch_id, :processor)"),
+        {"store_id": store_id, "batch_id": batch_id, "processor": processor_name},
+    )

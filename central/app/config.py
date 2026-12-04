@@ -1,4 +1,7 @@
+import json
 import os
+from dataclasses import dataclass
+from datetime import time
 
 DATABASE_URL = os.environ.get(
     "DATABASE_URL", "postgresql+psycopg://central:central@localhost:5434/central"
@@ -12,3 +15,20 @@ STORE_TOKENS = {
     )
 }
 MAX_BATCH_EVENTS = 1000
+
+
+@dataclass(frozen=True)
+class StoreSettings:
+    timezone: str
+    currency: str
+    business_day_start: time = time(2, 0)
+
+
+# '{"STORE-001": {"timezone": "Asia/Kolkata", "currency": "INR"}}'; business_day_start defaults to 02:00.
+# Read once, by migration 0003, to create version 1 of each store's settings in the database.
+STORE_SETTINGS = {
+    store_id: StoreSettings(s["timezone"], s["currency"], time.fromisoformat(s.get("business_day_start", "02:00")))
+    for store_id, s in json.loads(os.environ.get("STORE_SETTINGS", "{}")).items()
+}
+SALES_LEDGER_POLL_SECONDS = float(os.environ.get("SALES_LEDGER_POLL_SECONDS", "1"))
+BUSINESS_DAY_CLOSE_POLL_SECONDS = float(os.environ.get("BUSINESS_DAY_CLOSE_POLL_SECONDS", "5"))

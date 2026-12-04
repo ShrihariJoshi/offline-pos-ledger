@@ -2,8 +2,10 @@ from uuid import UUID
 
 from sqlalchemy.engine import Engine, Row
 
-from app import repository
+from app import business_days, repository
 from app.config import REPLICA_ID
+from app.sales_ledger import FINANCIAL_EVENT_TYPES, PROCESSOR as SALES_LEDGER
+from app.sales_projector import referenced_sale
 from app.schemas import BatchReceipt, EventBatch
 from event_contract.envelope import EventEnvelope
 from event_contract.fingerprint import batch_fingerprint, fingerprint
@@ -35,11 +37,22 @@ def ingest_batch(engine: Engine, batch: EventBatch) -> BatchReceipt:
         # Inserting in event_id order means two batches sharing events always lock rows in
         # the same order, so they wait for each other instead of deadlocking.
         ordered = [unique[event_id] for event_id in sorted(unique)]
+        financial = [event for event, _ in ordered if event.event_type in FINANCIAL_EVENT_TYPES]
+        # Before storing: locks the business days involved and takes the receipt time.
+        accepted = financial and business_days.accept(conn, batch.store_id, [e.occurred_at for e in financial])
         inserted = repository.insert_new_events(conn, batch.batch_id, ordered)
         already_stored = repository.stored_fingerprints(conn, [i for i in unique if i not in inserted])
         conflicts = [i for i, stored in already_stored.items() if stored != unique[i][1]]
         if conflicts:
             raise EventConflict(conflicts)  # leaving the block rolls back the whole batch
+
+        # Committed with the events, so a new sale, return or void can never be stored without its
+        # receipt context and job. Duplicates keep the context of their first delivery.
+        new_financial = [event for event in financial if event.event_id in inserted]
+        if new_financial:
+            business_days.record_context(conn, batch.store_id, batch.batch_id, accepted,
+                                         [(e, referenced_sale(e.event_type, e.payload)) for e in new_financial])
+            repository.create_processing_job(conn, batch.store_id, batch.batch_id, SALES_LEDGER)
 
         row = repository.record_counts(conn, batch, new_events=len(inserted),
                                        duplicate_events=len(batch.events) - len(inserted))

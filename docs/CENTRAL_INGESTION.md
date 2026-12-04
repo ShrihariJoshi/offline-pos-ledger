@@ -10,7 +10,9 @@ arrival only: no sales, returns, gift-card, loyalty or business-day processing.
 ```
 
 `central-migrate` runs `alembic upgrade head` once and exits; both replicas start
-only after it succeeds, so they never race to migrate.
+only after it succeeds, so they never race to migrate. nginx resolves the replica names once
+at start, so `central-lb` declares `restart: true` on both replicas: when compose recreates one
+(new address), it restarts nginx too.
 
 ## Shared event contract (`event_contract/`)
 
