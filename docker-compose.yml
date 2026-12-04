@@ -22,13 +22,16 @@ services:
       retries: 30
 
   store-edge:
-    build: ./store_edge
+    build: &store-edge-build
+      context: .
+      dockerfile: store_edge/Dockerfile
+    restart: unless-stopped  # e.g. starts before its database is back after a power cut
     environment:
       <<: *store
       DATABASE_URL: postgresql+psycopg://edge:edge@store-postgres:5432/store_edge
     ports:
       - "8000:8000"
-    networks: [store-lan, wan]
+    networks: [store-lan]
     depends_on:
       store-postgres:
         condition: service_healthy
@@ -37,6 +40,26 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  # Same code and database as store-edge, separate process. The only store component on the WAN.
+  store-sync-worker:
+    build: *store-edge-build
+    command: ["python", "-m", "app.sync_worker"]
+    restart: unless-stopped
+    environment:
+      <<: *store
+      DATABASE_URL: postgresql+psycopg://edge:edge@store-postgres:5432/store_edge
+      CENTRAL_BASE_URL: http://central-lb
+      CENTRAL_API_TOKEN: ${CENTRAL_API_TOKEN:-dev-store-token-001}
+      SYNC_WORKER_ID: store-sync-worker-1  # stable, so a restarted worker resumes its own batches at once
+      SYNC_LEASE_SECONDS: 40               # longer than the 30 s HTTP timeout
+      SYNC_MAX_BACKOFF_SECONDS: 30         # default 300; shortened so the outage tests drain quickly
+    networks: [store-lan, wan]
+    depends_on:
+      store-postgres:
+        condition: service_healthy
+      store-edge:
+        condition: service_healthy  # store-edge applies the migrations on start
 
   terminal-simulator:
     build: ./terminal_simulator
@@ -48,18 +71,85 @@ services:
       store-edge:
         condition: service_healthy
 
-  # Stands in for the central backend so a WAN outage is observable: the edge can reach it
-  # only through the wan network. It is never called while accepting POS events.
-  central-placeholder:
-    image: python:3.12-slim
-    command: ["python", "-m", "http.server", "8080"]
-    networks: [wan]
+  central-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: central
+      POSTGRES_PASSWORD: central
+      POSTGRES_DB: central
+    ports:
+      - "5434:5432"
+    volumes:
+      - central-pgdata:/var/lib/postgresql/data
+    networks: [central]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U central -d central"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Runs the central migrations once, before either replica starts.
+  central-migrate:
+    build: &central-build
+      context: .
+      dockerfile: central/Dockerfile
+    environment: &central-env
+      DATABASE_URL: postgresql+psycopg://central:central@central-db:5432/central
+      STORE_TOKENS: ${STORE_TOKENS:-STORE-001:dev-store-token-001}
+    command: ["alembic", "upgrade", "head"]
+    networks: [central]
+    depends_on:
+      central-db:
+        condition: service_healthy
+
+  central-api-1: &central-api
+    build: *central-build
+    restart: unless-stopped
+    environment:
+      <<: *central-env
+      REPLICA_ID: central-api-1
+    ports:
+      - "8001:8000"
+    networks: [central]
+    depends_on:
+      central-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  central-api-2:
+    <<: *central-api
+    environment:
+      <<: *central-env
+      REPLICA_ID: central-api-2
+    ports:
+      - "8002:8000"
+
+  # Single entry point for store edges; round-robins across the two replicas.
+  central-lb:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./central/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "8080:80"
+    networks: [central, wan]
+    depends_on:
+      central-api-1:
+        condition: service_healthy
+      central-api-2:
+        condition: service_healthy
 
 networks:
   # The in-store Ethernet: terminals, edge server and its database.
   store-lan:
-  # The uplink towards the central backend. Disconnecting store-edge from it simulates a WAN outage.
+  # The uplink towards the central backend. Disconnecting store-sync-worker from it simulates a WAN outage.
   wan:
+  # The central data centre: replicas, load balancer and central database.
+  central:
 
 volumes:
   store-pgdata:
+  central-pgdata:

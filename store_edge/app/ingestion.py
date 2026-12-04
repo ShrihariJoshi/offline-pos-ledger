@@ -1,19 +1,13 @@
-import hashlib
-import json
-
 from sqlalchemy.engine import Engine
 
 from app import repository
-from app.schemas import EventEnvelope, Receipt
+from app.schemas import Receipt
+from event_contract.envelope import EventEnvelope
+from event_contract.fingerprint import fingerprint
 
 
 class IdentityConflict(Exception):
     pass
-
-
-def fingerprint(event: EventEnvelope) -> str:
-    canonical = json.dumps(event.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def ingest(engine: Engine, event: EventEnvelope) -> Receipt:

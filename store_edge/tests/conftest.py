@@ -34,7 +34,7 @@ def test_database():
 def client():
     with TestClient(app) as client:
         with engine.begin() as conn:
-            conn.execute(text("TRUNCATE events"))
+            conn.execute(text("TRUNCATE events, sync_batch_events, sync_batches"))
         yield client
 
 

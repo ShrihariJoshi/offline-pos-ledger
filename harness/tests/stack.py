@@ -1,4 +1,5 @@
-"""System tests: they drive the running docker compose stack, never import store_edge."""
+"""System tests: they drive the running docker compose stack, never import store_edge or central."""
+import asyncio
 import json
 import subprocess
 import time
@@ -68,3 +69,20 @@ def run_simulator_in_store_lan(*args: str) -> dict:
     """Runs the simulator as a container on the store LAN and returns its JSON report."""
     output = compose("run", "--rm", "--no-deps", "terminal-simulator", "python", "-m", "terminal_simulator.main", *args)
     return json.loads(output[output.index("{"):])
+
+
+async def run_response_dropping_proxy(target_port: int, port: int = 8099) -> asyncio.Server:
+    """Forwards each request, waits for the response, then hangs up without passing it on."""
+
+    async def handle(client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter) -> None:
+        head = await client_reader.readuntil(b"\r\n\r\n")
+        length = next(int(line.split(b":")[1]) for line in head.split(b"\r\n")
+                      if line.lower().startswith(b"content-length"))
+        body = await client_reader.readexactly(length)
+        server_reader, server_writer = await asyncio.open_connection("localhost", target_port)
+        server_writer.write(head + body)
+        await server_reader.readuntil(b"\r\n\r\n")  # the server only answers after its commit
+        server_writer.close()
+        client_writer.close()
+
+    return await asyncio.start_server(handle, "localhost", port)

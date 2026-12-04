@@ -3,15 +3,16 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import repository
+from app import repository, sync_repository
 from app.auth import authenticated_terminal
 from app.config import STORE_ID
 from app.db import engine
 from app.ingestion import IdentityConflict, ingest
 from app.observability import configure_logging, requests_by_status
-from app.schemas import EventEnvelope, Receipt
+from app.schemas import Receipt
+from event_contract.envelope import EventEnvelope
 
-log = configure_logging()
+log = configure_logging("store_edge")
 
 
 app = FastAPI(title="Store Edge Server")
@@ -65,4 +66,5 @@ def ready() -> dict:
 def metrics() -> dict:
     with engine.connect() as conn:
         stats = repository.event_stats(conn)
-    return {"store_id": STORE_ID, **stats, "requests": dict(requests_by_status)}
+        sync = sync_repository.sync_stats(conn)
+    return {"store_id": STORE_ID, **stats, "sync": sync, "requests": dict(requests_by_status)}

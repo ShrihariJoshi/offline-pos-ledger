@@ -1,4 +1,5 @@
 import os
+import socket
 
 STORE_ID = os.environ.get("STORE_ID", "STORE-001")
 DATABASE_URL = os.environ.get(
@@ -11,3 +12,15 @@ TERMINAL_TOKENS = {
         pair.split(":", 1) for pair in os.environ.get("TERMINAL_TOKENS", "").split(",") if pair
     )
 }
+
+# Synchronization worker
+CENTRAL_BASE_URL = os.environ.get("CENTRAL_BASE_URL", "http://localhost:8080")
+CENTRAL_API_TOKEN = os.environ.get("CENTRAL_API_TOKEN", "")
+SYNC_ENABLED = os.environ.get("SYNC_ENABLED", "true").lower() == "true"
+SYNC_WORKER_ID = os.environ.get("SYNC_WORKER_ID", socket.gethostname())
+SYNC_POLL_INTERVAL_SECONDS = float(os.environ.get("SYNC_POLL_INTERVAL_SECONDS", "1"))
+SYNC_BATCH_MAX_EVENTS = int(os.environ.get("SYNC_BATCH_MAX_EVENTS", "500"))
+SYNC_BATCH_MAX_BYTES = int(os.environ.get("SYNC_BATCH_MAX_BYTES", str(1024 * 1024)))
+SYNC_HTTP_TIMEOUT_SECONDS = float(os.environ.get("SYNC_HTTP_TIMEOUT_SECONDS", "30"))
+SYNC_LEASE_SECONDS = float(os.environ.get("SYNC_LEASE_SECONDS", "60"))
+SYNC_MAX_BACKOFF_SECONDS = float(os.environ.get("SYNC_MAX_BACKOFF_SECONDS", "300"))

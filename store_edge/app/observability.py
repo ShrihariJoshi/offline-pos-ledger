@@ -2,7 +2,8 @@ import json
 import logging
 from collections import Counter
 
-LOG_FIELDS = ("store_id", "terminal_id", "event_id", "outcome")
+LOG_FIELDS = ("store_id", "terminal_id", "event_id", "batch_id", "event_count", "attempt_count", "worker_id",
+              "duration_ms", "outcome", "error_category")
 
 requests_by_status: Counter[str] = Counter()
 
@@ -14,10 +15,10 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(entry)
 
 
-def configure_logging() -> logging.Logger:
+def configure_logging(name: str) -> logging.Logger:
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
-    logger = logging.getLogger("store_edge")
+    logger = logging.getLogger(name)
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
     logger.propagate = False

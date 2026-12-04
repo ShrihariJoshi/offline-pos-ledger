@@ -3,7 +3,7 @@ import json
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Row
 
-from app.schemas import EventEnvelope
+from event_contract.envelope import EventEnvelope
 
 RECEIPT_COLUMNS = "event_id, store_id, received_at, delivery_status, fingerprint"
 

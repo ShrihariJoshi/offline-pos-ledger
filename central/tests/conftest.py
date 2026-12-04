@@ -1,45 +1,61 @@
 import os
 import uuid
+from pathlib import Path
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import create_engine, text
 
-TEST_DATABASE_URL = os.environ.get(
-    "TEST_DATABASE_URL", "postgresql+psycopg://pos:pos@localhost:5432/ledger"
-)
-STORE = "store-12"
+CENTRAL_DIR = Path(__file__).resolve().parents[1]
+DB_HOST = os.environ.get("TEST_DB_HOST", "localhost:5434")
+os.environ["DATABASE_URL"] = f"postgresql+psycopg://central:central@{DB_HOST}/central_test"
+os.environ["STORE_TOKENS"] = "STORE-001:token-001,STORE-002:token-002"
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.db import engine  # noqa: E402
+from app.main import app  # noqa: E402
+
+AUTH = {"Authorization": "Bearer token-001"}
 
 
-def uid(name: str) -> str:
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
-
-
-def event(name: str, type_: str, occurred_at: str, seq: int = 1, **fields) -> dict:
-    return {
-        "event_id": uid(name),
-        "type": type_,
-        "store_id": STORE,
-        "terminal_id": "t-1",
-        "terminal_seq": seq,
-        "occurred_at": occurred_at,
-        **fields,
-    }
+@pytest.fixture(scope="session", autouse=True)
+def test_database():
+    admin = create_engine(f"postgresql+psycopg://central:central@{DB_HOST}/postgres", isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        conn.execute(text("DROP DATABASE IF EXISTS central_test WITH (FORCE)"))
+        conn.execute(text("CREATE DATABASE central_test"))
+    admin.dispose()
+    command.upgrade(Config(str(CENTRAL_DIR / "alembic.ini")), "head")
 
 
 @pytest.fixture
-def engine():
-    engine = create_engine(TEST_DATABASE_URL, pool_size=10)
+def client():
     with engine.begin() as conn:
-        conn.execute(text(
-            "TRUNCATE event_log, rejected_events, sales, pending_dependents, store_day_totals CASCADE"
-        ))
-    yield engine
-    engine.dispose()
+        conn.execute(text("TRUNCATE event_log, ingestion_batches"))
+    with TestClient(app) as client:
+        yield client
 
 
-def net_total(engine, day: str) -> int:
+def make_event(event_type: str = "sale", sequence: int = 1, **payload) -> dict:
+    return {
+        "event_id": str(uuid.uuid4()),
+        "store_id": "STORE-001",
+        "terminal_id": "POS-001",
+        "terminal_sequence": sequence,
+        "event_type": event_type,
+        "occurred_at": "2026-12-04T12:00:00Z",
+        "schema_version": 1,
+        "customer_id": None,
+        "payload": payload or {"total_minor": 1250},
+    }
+
+
+def make_batch(*events: dict) -> dict:
+    return {"batch_id": str(uuid.uuid4()), "store_id": "STORE-001", "events": list(events)}
+
+
+def count(sql: str) -> int:
     with engine.connect() as conn:
-        return conn.execute(
-            text("SELECT net_minor FROM store_day_totals WHERE store_id = :store AND business_date = :day"),
-            {"store": STORE, "day": day},
-        ).scalar_one()
+        return conn.execute(text(sql)).scalar_one()

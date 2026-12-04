@@ -123,3 +123,12 @@ def test_metrics_count_events_by_type_and_terminal(client):
     assert metrics["stored_events"] == metrics["pending_central_events"] == 2
     assert metrics["events_by_type"] == {"sale": 1, "void": 1}
     assert metrics["events_by_terminal"] == {"POS-001": 1, "POS-002": 1}
+
+
+def test_retry_with_the_same_instant_in_another_offset_is_a_duplicate(client):
+    event = make_event()
+    event["occurred_at"] = "2026-12-04T12:00:00+00:00"
+    ist = {**event, "occurred_at": "2026-12-04T17:30:00+05:30"}
+
+    assert client.post("/api/v1/events", json=event, headers=auth()).status_code == 201
+    assert client.post("/api/v1/events", json=ist, headers=auth()).json()["duplicate"] is True

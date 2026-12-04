@@ -1,14 +1,12 @@
 import asyncio
 import json
 import subprocess
-import time
 
 import httpx
 import pytest
 
 from harness.tests.stack import (
-    EDGE_URL, STORE_ID, compose, events_for, metrics, network, run_simulator_in_store_lan, stored_ids, token,
-    wait_until_ready,
+    EDGE_URL, STORE_ID, compose, events_for, network, stored_ids, token, wait_until_ready,
 )
 from terminal_simulator.event_client import AMBIGUOUS, FAILED, STORED, EventClient
 from terminal_simulator.terminal import Terminal
@@ -19,7 +17,7 @@ TERMINALS = [f"POS-{n:03}" for n in range(1, 9)]
 @pytest.fixture(scope="module", autouse=True)
 def stack():
     compose("build", "store-edge", "terminal-simulator")
-    compose("up", "-d", "store-postgres", "store-edge", "central-placeholder")
+    compose("up", "-d", "store-postgres", "store-edge", "central-lb")
     wait_until_ready()
 
 
@@ -86,41 +84,6 @@ def test_killing_the_server_mid_stream_loses_and_duplicates_nothing():
     # Acked events come back as duplicates. So can unacked ones that committed just before the kill.
     assert all(s.status == 200 for s in retry if s.event_id in acked)
     assert len(stored_ids([e["event_id"] for e in events])) == len(events)
-
-
-def can_reach_central() -> bool:
-    probe = "import urllib.request; urllib.request.urlopen('http://central-placeholder:8080', timeout=2)"
-    try:
-        compose("exec", "-T", "store-edge", "python", "-c", probe)
-        return True
-    except subprocess.CalledProcessError:
-        return False
-
-
-def test_six_hour_wan_outage_keeps_local_ingestion_running():
-    edge = compose("ps", "-q", "store-edge").strip()
-    wan = network("wan")
-    pending_before = metrics()["pending_central_events"]
-    assert can_reach_central()
-
-    subprocess.run(["docker", "network", "disconnect", wan, edge], check=True)
-    try:
-        assert not can_reach_central()
-        # 8 terminals x 720 events, one every 30 simulated seconds = 6 hours of trading, sent unthrottled.
-        report = run_simulator_in_store_lan(
-            "--seed", str(time.time_ns()),
-            "--events-per-terminal", "720", "--interval-seconds", "30", "--rate", "0",
-            "--retry-rate", "0.05", "--late-rate", "0.05", "--shuffle-window", "4", "--dependents-first",
-        )
-        assert report["outcomes"] == {STORED: report["requests"]}
-        assert report["statuses"]["201"] == report["unique_events"] == 8 * 720
-        pending_during = metrics()["pending_central_events"]
-        assert pending_during - pending_before == 8 * 720
-    finally:
-        subprocess.run(["docker", "network", "connect", wan, edge], check=True)
-
-    assert can_reach_central()
-    assert metrics()["pending_central_events"] == pending_during
 
 
 def test_request_timeout_is_ambiguous_and_a_retry_stores_it_once():

@@ -1,3 +1,5 @@
+import hmac
+
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -7,7 +9,8 @@ bearer = HTTPBearer()
 
 
 def authenticated_terminal(credentials: HTTPAuthorizationCredentials = Depends(bearer)) -> str:
-    terminal_id = TERMINAL_TOKENS.get(credentials.credentials)
-    if terminal_id is None:
-        raise HTTPException(401, "unknown terminal token")
-    return terminal_id
+    provided = credentials.credentials.encode()
+    for token, terminal_id in TERMINAL_TOKENS.items():
+        if hmac.compare_digest(provided, token.encode()):
+            return terminal_id
+    raise HTTPException(401, "unknown terminal token")
