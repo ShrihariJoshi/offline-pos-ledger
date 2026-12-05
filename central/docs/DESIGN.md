@@ -1,3 +1,6 @@
+> **Superseded.** This is the pre-implementation v0 note, kept for history. The current design is
+> [docs/design.md](../../docs/design.md) and [docs/architecture.md](../../docs/architecture.md).
+
 # Design: Offline-first POS ledger (v0)
 
 > Status: v0, written before implementation. Items marked **(v0)** are current

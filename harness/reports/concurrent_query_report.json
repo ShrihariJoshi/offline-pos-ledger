@@ -1,0 +1,22 @@
+{
+  "store": "STORE-250",
+  "requested_rps": 50,
+  "seconds": 60.0,
+  "achieved_rps": 50.0,
+  "reads": 3000,
+  "successful_reads": 3000,
+  "failed_reads": 0,
+  "latency_ms": {
+    "p50": 6.5,
+    "p95": 23.2,
+    "max": 416.8
+  },
+  "batches_written": 484,
+  "events_written": 4840,
+  "writer_events_per_second": 80.7,
+  "partial_batch_observations": 0,
+  "final_gross_change": 4840000,
+  "expected_gross_change": 4840000,
+  "result": "PASS",
+  "generated_at": "2026-12-05T03:50:12.770935+00:00"
+}

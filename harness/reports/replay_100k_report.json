@@ -1,0 +1,18 @@
+{
+  "seed": 2026,
+  "delivered_events": 100000,
+  "unique_events": 88000,
+  "duplicates": 12000,
+  "orphan_returns": 3000,
+  "simulated_outages": 20,
+  "stores_involved": 20,
+  "batches": 1011,
+  "expected_store_day_rows": 20,
+  "actual_changed_store_day_rows": 20,
+  "mismatched_values": 0,
+  "first_mismatches": [],
+  "upload_seconds": 33.2,
+  "total_seconds": 218.9,
+  "result": "PASS",
+  "generated_at": "2026-12-05T03:49:01.571062+00:00"
+}

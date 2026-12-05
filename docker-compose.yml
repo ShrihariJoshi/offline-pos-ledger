@@ -105,7 +105,8 @@ services:
       # Development values, like the tokens above. A real deployment injects its own key from a secret store.
       OPERATOR_TOKEN: ${OPERATOR_TOKEN:-dev-operator-token}
       GIFT_CARD_SIGNING_KEY: ${GIFT_CARD_SIGNING_KEY:-5jGhB9iQQIjz76k95id04NcraH3seKnhh0HCr8TUz6U=}
-      STORE_EDGE_KEYS: ${STORE_EDGE_KEYS:-STORE-001:HnmjiZ/2a33IHkuqJh8OBmlwgmxj9u9doq7lqzj7W2E=}
+      # STORE-002..004 are development keys for the harness's offline stores (harness/tests/test_gift_card_forty_cards.py).
+      STORE_EDGE_KEYS: ${STORE_EDGE_KEYS:-STORE-001:HnmjiZ/2a33IHkuqJh8OBmlwgmxj9u9doq7lqzj7W2E=,STORE-002:AdQo7YyZ6AbX97m4GGBudO2cVmCmnGHxKMGRFXs57zY=,STORE-003:ZLxbDX+tE0PPvQJYXfiPm+F1Mst8H6Y8hRJ0Bsl0Z6o=,STORE-004:va2cLo1Xq6Fqbws4sqrqOw1aQmXUaI0imwg2rWenz4Q=}
     # Migrations change the schema; the seed then adds settings for any configured store that has none yet.
     command: ["sh", "-c", "alembic upgrade head && python -m app.seed_stores"]
     networks: [central]

@@ -17,9 +17,10 @@ Machine: MacBook Air (Apple silicon), Docker Desktop, PostgreSQL 16 in container
 | Read-model rebuild, identical SHA-256 | Pass | `test_rebuilding_the_totals_table_from_the_ledger_gives_the_same_sha256` (with a closed day and a late adjustment; ledger and close hashes unchanged); live stack `rebuild`, below |
 | Rebuild detects a tampered totals row | Pass | `test_a_rebuild_detects_a_totals_row_that_does_not_match_the_ledger` |
 | Smoke replay (3 stores, ~3.3k deliveries) | Pass | below |
-| 100,000-event DoD replay with 20 outages | Not run | Not built. The smoke replay is the only replay that ran. |
-| 50 rps totals queries during ingestion | Not run | Not built |
+| 100,000-event DoD replay with 20 outages | Pass | `harness/replay_100k.py`, 20 stores, 0 mismatches over every changed store-day row; limits in [P2_ACCEPTANCE_MATRIX.md](P2_ACCEPTANCE_MATRIX.md) |
+| 50 rps totals queries during ingestion | Pass | `harness/concurrent_query.py`: 3,000 reads in 60 s, 0 failed, 0 partial batches |
 | Gift cards: exact $30/$25/$25 example and 40-card stress | See [GIFT_CARDS.md](GIFT_CARDS.md) | Built in a separate workstream; its results are recorded there |
+| Gift cards: 40 cards across 4 offline stores, overspend bounded and flagged | Pass | `harness/tests/test_gift_card_forty_cards.py`; report `harness/reports/gift_card_40_card_report.json` |
 | Loyalty convergence, 10M-event snapshots (Level 3) | Not built | |
 
 ## Central suite

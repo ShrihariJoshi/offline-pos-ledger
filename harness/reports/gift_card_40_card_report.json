@@ -1,0 +1,347 @@
+{
+  "cards": 40,
+  "stores": 4,
+  "terminals_per_store": 3,
+  "permit_requests": 118,
+  "permits_issued": 82,
+  "permits_refused": 36,
+  "online_redemptions_approved": 10,
+  "online_redemptions_declined": 30,
+  "offline_redemptions_successful": 82,
+  "offline_redemptions_rejected": 0,
+  "event_deliveries": 246,
+  "duplicate_deliveries": 164,
+  "overspend_incidents": 17,
+  "cards_ending_negative": 14,
+  "reconciliation_failures": 0,
+  "max_exposure_per_card": {
+    "GC-fcdbba12e6": {
+      "E": 5500,
+      "B_plus_H": 8000
+    },
+    "GC-ffa32ef0c3": {
+      "E": 5000,
+      "B_plus_H": 5500
+    },
+    "GC-95062c1801": {
+      "E": 4000,
+      "B_plus_H": 4500
+    },
+    "GC-0caaf192af": {
+      "E": 6000,
+      "B_plus_H": 7500
+    },
+    "GC-6874662679": {
+      "E": 4000,
+      "B_plus_H": 8000
+    },
+    "GC-fe6054af6a": {
+      "E": 9500,
+      "B_plus_H": 9500
+    },
+    "GC-7d15d2490f": {
+      "E": 1000,
+      "B_plus_H": 2000
+    },
+    "GC-40d60f9bc9": {
+      "E": 7500,
+      "B_plus_H": 8000
+    },
+    "GC-57808d8153": {
+      "E": 4500,
+      "B_plus_H": 4500
+    },
+    "GC-52f5e11124": {
+      "E": 3500,
+      "B_plus_H": 3500
+    },
+    "GC-0892d6df92": {
+      "E": 5500,
+      "B_plus_H": 6500
+    },
+    "GC-ade70618a1": {
+      "E": 7500,
+      "B_plus_H": 9000
+    },
+    "GC-77948607ff": {
+      "E": 4500,
+      "B_plus_H": 7500
+    },
+    "GC-63c2667e90": {
+      "E": 5500,
+      "B_plus_H": 7000
+    },
+    "GC-91453d9e54": {
+      "E": 4000,
+      "B_plus_H": 5000
+    },
+    "GC-a11d8e8b9d": {
+      "E": 6000,
+      "B_plus_H": 6000
+    },
+    "GC-d71504ec8e": {
+      "E": 9500,
+      "B_plus_H": 10000
+    },
+    "GC-7a4d2504bb": {
+      "E": 7000,
+      "B_plus_H": 7500
+    },
+    "GC-a7ab0ad7b8": {
+      "E": 2000,
+      "B_plus_H": 4000
+    },
+    "GC-e907c3345d": {
+      "E": 7500,
+      "B_plus_H": 10500
+    },
+    "GC-096700b69c": {
+      "E": 6500,
+      "B_plus_H": 9000
+    },
+    "GC-172685c2e2": {
+      "E": 2000,
+      "B_plus_H": 4000
+    },
+    "GC-20ad81e2c1": {
+      "E": 9000,
+      "B_plus_H": 10000
+    },
+    "GC-968dc7f546": {
+      "E": 4000,
+      "B_plus_H": 4000
+    },
+    "GC-e28999d4bf": {
+      "E": 4500,
+      "B_plus_H": 5500
+    },
+    "GC-fdd1200561": {
+      "E": 3500,
+      "B_plus_H": 4500
+    },
+    "GC-c025048329": {
+      "E": 9500,
+      "B_plus_H": 10000
+    },
+    "GC-b024f43bca": {
+      "E": 4000,
+      "B_plus_H": 4500
+    },
+    "GC-11ebc94519": {
+      "E": 5500,
+      "B_plus_H": 8000
+    },
+    "GC-207f09e178": {
+      "E": 3500,
+      "B_plus_H": 6000
+    },
+    "GC-db91c013a8": {
+      "E": 0,
+      "B_plus_H": 2000
+    },
+    "GC-139def6861": {
+      "E": 4000,
+      "B_plus_H": 5000
+    },
+    "GC-db678d2ed4": {
+      "E": 5000,
+      "B_plus_H": 5500
+    },
+    "GC-c13f709540": {
+      "E": 4000,
+      "B_plus_H": 4500
+    },
+    "GC-30951d2e08": {
+      "E": 4000,
+      "B_plus_H": 4000
+    },
+    "GC-f56ca7c3f0": {
+      "E": 4500,
+      "B_plus_H": 9500
+    },
+    "GC-83e194ac5f": {
+      "E": 8000,
+      "B_plus_H": 9500
+    },
+    "GC-6ad048e9bc": {
+      "E": 6500,
+      "B_plus_H": 6500
+    },
+    "GC-a0ea012a3c": {
+      "E": 4000,
+      "B_plus_H": 4500
+    },
+    "GC-0467bbe04a": {
+      "E": 2500,
+      "B_plus_H": 4500
+    }
+  },
+  "max_overspend_per_card": {
+    "GC-fcdbba12e6": {
+      "overspend": 0,
+      "H": 0
+    },
+    "GC-ffa32ef0c3": {
+      "overspend": 500,
+      "H": 1000
+    },
+    "GC-95062c1801": {
+      "overspend": 0,
+      "H": 500
+    },
+    "GC-0caaf192af": {
+      "overspend": 0,
+      "H": 1000
+    },
+    "GC-6874662679": {
+      "overspend": 0,
+      "H": 0
+    },
+    "GC-fe6054af6a": {
+      "overspend": 500,
+      "H": 500
+    },
+    "GC-7d15d2490f": {
+      "overspend": 0,
+      "H": 500
+    },
+    "GC-40d60f9bc9": {
+      "overspend": 0,
+      "H": 0
+    },
+    "GC-57808d8153": {
+      "overspend": 1000,
+      "H": 1000
+    },
+    "GC-52f5e11124": {
+      "overspend": 1000,
+      "H": 1000
+    },
+    "GC-0892d6df92": {
+      "overspend": 0,
+      "H": 500
+    },
+    "GC-ade70618a1": {
+      "overspend": 0,
+      "H": 0
+    },
+    "GC-77948607ff": {
+      "overspend": 0,
+      "H": 0
+    },
+    "GC-63c2667e90": {
+      "overspend": 0,
+      "H": 1000
+    },
+    "GC-91453d9e54": {
+      "overspend": 0,
+      "H": 500
+    },
+    "GC-a11d8e8b9d": {
+      "overspend": 500,
+      "H": 500
+    },
+    "GC-d71504ec8e": {
+      "overspend": 500,
+      "H": 1000
+    },
+    "GC-7a4d2504bb": {
+      "overspend": 1500,
+      "H": 2000
+    },
+    "GC-a7ab0ad7b8": {
+      "overspend": 0,
+      "H": 500
+    },
+    "GC-e907c3345d": {
+      "overspend": 0,
+      "H": 2000
+    },
+    "GC-096700b69c": {
+      "overspend": 0,
+      "H": 0
+    },
+    "GC-172685c2e2": {
+      "overspend": 0,
+      "H": 500
+    },
+    "GC-20ad81e2c1": {
+      "overspend": 0,
+      "H": 0
+    },
+    "GC-968dc7f546": {
+      "overspend": 2000,
+      "H": 2000
+    },
+    "GC-e28999d4bf": {
+      "overspend": 0,
+      "H": 0
+    },
+    "GC-fdd1200561": {
+      "overspend": 0,
+      "H": 500
+    },
+    "GC-c025048329": {
+      "overspend": 1500,
+      "H": 2000
+    },
+    "GC-b024f43bca": {
+      "overspend": 1500,
+      "H": 2000
+    },
+    "GC-11ebc94519": {
+      "overspend": 0,
+      "H": 2000
+    },
+    "GC-207f09e178": {
+      "overspend": 0,
+      "H": 500
+    },
+    "GC-db91c013a8": {
+      "overspend": 0,
+      "H": 0
+    },
+    "GC-139def6861": {
+      "overspend": 1000,
+      "H": 2000
+    },
+    "GC-db678d2ed4": {
+      "overspend": 1500,
+      "H": 2000
+    },
+    "GC-c13f709540": {
+      "overspend": 1500,
+      "H": 2000
+    },
+    "GC-30951d2e08": {
+      "overspend": 0,
+      "H": 0
+    },
+    "GC-f56ca7c3f0": {
+      "overspend": 0,
+      "H": 2000
+    },
+    "GC-83e194ac5f": {
+      "overspend": 0,
+      "H": 500
+    },
+    "GC-6ad048e9bc": {
+      "overspend": 2000,
+      "H": 2000
+    },
+    "GC-a0ea012a3c": {
+      "overspend": 0,
+      "H": 500
+    },
+    "GC-0467bbe04a": {
+      "overspend": 0,
+      "H": 1000
+    }
+  },
+  "invariants": {
+    "E_le_B_plus_H": true,
+    "final_balance_ge_minus_H": true,
+    "every_negative_flagged": true
+  },
+  "generated_at": "2026-12-05T03:55:07.565974+00:00"
+}
