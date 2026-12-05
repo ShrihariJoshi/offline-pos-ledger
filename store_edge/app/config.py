@@ -24,3 +24,9 @@ SYNC_BATCH_MAX_BYTES = int(os.environ.get("SYNC_BATCH_MAX_BYTES", str(1024 * 102
 SYNC_HTTP_TIMEOUT_SECONDS = float(os.environ.get("SYNC_HTTP_TIMEOUT_SECONDS", "30"))
 SYNC_LEASE_SECONDS = float(os.environ.get("SYNC_LEASE_SECONDS", "60"))
 SYNC_MAX_BACKOFF_SECONDS = float(os.environ.get("SYNC_MAX_BACKOFF_SECONDS", "300"))
+
+# Gift cards: Central's public key verifies imported permits; this edge's own key signs what it accepts.
+CENTRAL_PUBLIC_KEY = os.environ.get("CENTRAL_PUBLIC_KEY", "")
+EDGE_SIGNING_KEY = os.environ.get("EDGE_SIGNING_KEY", "")
+EDGE_KEY_ID = os.environ.get("EDGE_KEY_ID", f"{STORE_ID}-edge")
+TRIGGER_TTL_SECONDS = 300

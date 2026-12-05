@@ -104,3 +104,56 @@ def sales_ledger_metrics(conn: Connection) -> dict:
     totals_updated = conn.execute(text("SELECT max(updated_at) FROM store_day_sales_totals")).scalar()
     return {**jobs, "events_by_status": dict(events), "ledger_entries_by_type": dict(entries),
             "daily_totals_updated_at": totals_updated}
+
+
+def gift_card_metrics(conn: Connection) -> dict:
+    """Balances, escrow and reconciliation backlog across all cards. No card ids, customers or keys."""
+    by_currency = conn.execute(text("""
+        SELECT currency,
+               (SELECT coalesce(sum(amount_minor), 0) FROM gift_card_ledger_entries e WHERE e.currency = c.currency)::bigint
+                   AS balance_minor,
+               coalesce(sum(funded_minor) FILTER (WHERE state IN ('ALLOCATED', 'PROVISIONED', 'ACTIVATED')), 0)::bigint
+                   AS funded_escrow_minor,
+               coalesce(sum(overspend_minor) FILTER (WHERE state IN ('ALLOCATED', 'PROVISIONED', 'ACTIVATED')), 0)::bigint
+                   AS risk_escrow_minor
+        FROM (SELECT DISTINCT currency FROM gift_cards) c LEFT JOIN gift_card_permits p USING (currency)
+        GROUP BY currency
+    """)).mappings().all()
+    permits = conn.execute(text("SELECT store_id, state, count(*) FROM gift_card_permits GROUP BY 1, 2")).all()
+    cards = conn.execute(text("""
+        SELECT count(*) FILTER (WHERE balance < 0) AS negative_balance_cards,
+               min(balance) AS lowest_balance_minor,
+               count(*) FILTER (WHERE limit_minor > 0 AND risk + greatest(0, -balance) >= 0.8 * limit_minor)
+                   AS cards_near_overspend_limit,
+               count(*) FILTER (WHERE exposure > balance + limit_minor) AS cards_with_exposure_shortfall
+        FROM (SELECT c.overspend_limit_minor AS limit_minor,
+                     (SELECT coalesce(sum(amount_minor), 0) FROM gift_card_ledger_entries e
+                      WHERE e.gift_card_id = c.gift_card_id)::bigint AS balance,
+                     coalesce(sum(p.funded_minor + p.overspend_minor), 0) AS exposure,
+                     coalesce(sum(p.overspend_minor), 0) AS risk
+              FROM gift_cards c LEFT JOIN gift_card_permits p
+                ON p.gift_card_id = c.gift_card_id AND p.state IN ('ALLOCATED', 'PROVISIONED', 'ACTIVATED')
+              GROUP BY c.gift_card_id) per_card
+    """)).mappings().one()
+    waiting = conn.execute(text("""
+        SELECT count(*) AS offline_redemptions_waiting,
+               extract(epoch FROM now() - min(e.central_received_at))::int AS oldest_waiting_seconds
+        FROM event_log e LEFT JOIN financial_event_processing p USING (event_id)
+        WHERE e.event_type = 'giftcard_redeem' AND p.event_id IS NULL
+    """)).mappings().one()
+    rejected = conn.execute(text("""
+        SELECT p.error_code, count(*) FROM financial_event_processing p JOIN event_log e USING (event_id)
+        WHERE e.event_type = 'giftcard_redeem' AND p.status = 'REJECTED' GROUP BY 1
+    """)).all()
+    declined = conn.execute(text("""
+        SELECT decline_reason, count(*) FROM gift_card_redemptions WHERE status = 'DECLINED' GROUP BY 1
+    """)).all()
+    incidents = conn.execute(text("""
+        SELECT resolution_state, count(*) FROM gift_card_overspend_incidents GROUP BY 1
+    """)).all()
+    permits_by_store = {}
+    for store_id, state, count in permits:
+        permits_by_store.setdefault(store_id, {})[state] = count
+    return {"by_currency": [dict(row) for row in by_currency], "permits_by_store": permits_by_store, **cards,
+            **waiting, "offline_rejections_by_reason": dict(rejected), "online_declines_by_reason": dict(declined),
+            "overspend_incidents": dict(incidents)}

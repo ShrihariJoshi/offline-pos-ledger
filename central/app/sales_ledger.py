@@ -1,8 +1,10 @@
 """Applies sale, return and void events to the financial ledger, one ingestion batch per job.
 
 Run the worker with `python -m app.sales_ledger`; `python -m app.sales_ledger verify` rebuilds the daily
-totals from the event log and compares them with the live ones.
+totals from the event log and compares them with the live ones; `python -m app.sales_ledger rebuild` rebuilds the
+totals table physically from the ledger and compares the SHA-256 of both tables.
 """
+import hashlib
 import json
 import sys
 import time
@@ -53,14 +55,14 @@ def process_next_job(engine: Engine) -> str:
         return "failed"
 
 
-def claim_job(conn: Connection):
+def claim_job(conn: Connection, processor: str = PROCESSOR):
     return conn.execute(text("""
         SELECT job_id, store_id, batch_id FROM processing_jobs
         WHERE processor_name = :processor AND status = 'PENDING' AND next_attempt_at <= now()
         ORDER BY job_id
         LIMIT 1
         FOR UPDATE SKIP LOCKED
-    """), {"processor": PROCESSOR}).first()
+    """), {"processor": processor}).first()
 
 
 @dataclass
@@ -278,14 +280,14 @@ def post(conn: Connection, effect: Effect, decision: dict, posted: list[tuple]) 
     return entry_id and replace(effect, ledger_entry_id=entry_id, posting_business_date=posting)
 
 
-def add_to_daily_totals(conn: Connection, entries: list[Effect]) -> None:
+def add_to_daily_totals(conn: Connection, entries: list[Effect], table: str = "store_day_sales_totals") -> None:
     """Adds only the entries this job inserted. Rows are updated in key order to avoid deadlocks."""
     totals = {}
     for entry in entries:
         add_to_totals(totals, entry)
     for (store_id, business_date, currency), columns in sorted(totals.items()):
-        conn.execute(text("""
-            INSERT INTO store_day_sales_totals AS t
+        conn.execute(text(f"""
+            INSERT INTO {table} AS t
                 (store_id, business_date, currency, gross_sales_minor, returns_minor, voids_minor,
                  void_return_reversals_minor, net_sales_minor, adjustment_count, adjustment_net_minor)
             VALUES (:store_id, :business_date, :currency, :gross_sales_minor, :returns_minor, :voids_minor,
@@ -344,18 +346,50 @@ def rebuild_totals(conn: Connection) -> dict:
     return without_empty_days(totals)
 
 
-def ledger_totals(conn: Connection, by: str) -> dict:
-    """Totals summed from the ledger, by 'economic' or 'posting' business date."""
+def ledger_effects(conn: Connection, by: str = "posting") -> list[Effect]:
+    """Every ledger entry, dated by 'economic' or 'posting' business date, in the order it was posted."""
     posting = "posting_business_date" if by == "posting" else "NULL::date AS posting_business_date"
     rows = conn.execute(text(f"""
         SELECT source_event_id, sale_event_id, store_id, entry_type, amount_minor, currency, occurred_at,
                economic_business_date AS business_date, {posting}
-        FROM financial_ledger_entries
+        FROM financial_ledger_entries ORDER BY ledger_entry_id
     """)).mappings()
+    return [Effect(**row) for row in rows]
+
+
+def ledger_totals(conn: Connection, by: str) -> dict:
+    """Totals summed from the ledger, by 'economic' or 'posting' business date."""
     totals = {}
-    for row in rows:
-        add_to_totals(totals, Effect(**row))
+    for effect in ledger_effects(conn, by):
+        add_to_totals(totals, effect)
     return without_empty_days(totals)
+
+
+TOTALS_COLUMNS = ("store_id, business_date, currency, gross_sales_minor, returns_minor, voids_minor, "
+                  "void_return_reversals_minor, net_sales_minor, adjustment_count, adjustment_net_minor")
+
+
+def totals_sha256(conn: Connection, table: str = "store_day_sales_totals") -> str:
+    """SHA-256 over every row of a totals table in key order. updated_at is bookkeeping and left out."""
+    rows = conn.execute(text(f"SELECT {TOTALS_COLUMNS} FROM {table} ORDER BY store_id, business_date, currency"))
+    return hashlib.sha256("\n".join("|".join(map(str, row)) for row in rows).encode()).hexdigest()
+
+
+def rebuild_daily_totals(engine: Engine) -> dict:
+    """Builds a new totals table from the append-only ledger and compares its SHA-256 with the live table's.
+
+    The new table is a temporary copy of the live one's structure, dropped at commit. The live table, the
+    ledger and the closed-day triggers are never touched. A share lock on both holds the workers off, so
+    the two tables describe the same ledger.
+    """
+    with engine.begin() as conn:
+        conn.execute(text("LOCK TABLE financial_ledger_entries, store_day_sales_totals IN SHARE MODE"))
+        conn.execute(text("CREATE TEMP TABLE rebuilt_totals (LIKE store_day_sales_totals INCLUDING ALL) "
+                          "ON COMMIT DROP"))
+        add_to_daily_totals(conn, ledger_effects(conn), table="rebuilt_totals")
+        live, rebuilt = totals_sha256(conn), totals_sha256(conn, "rebuilt_totals")
+        rows = conn.execute(text("SELECT count(*) FROM rebuilt_totals")).scalar_one()
+    return {"live_sha256": live, "rebuilt_sha256": rebuilt, "rows": rows, "identical": live == rebuilt}
 
 
 def stored_totals(conn: Connection) -> dict:
@@ -414,6 +448,10 @@ def verify(engine: Engine) -> bool:
 def main() -> None:
     if sys.argv[1:] == ["verify"]:
         sys.exit(0 if verify(db.engine) else 1)
+    if sys.argv[1:] == ["rebuild"]:
+        result = rebuild_daily_totals(db.engine)
+        print(json.dumps(result))
+        sys.exit(0 if result["identical"] else 1)
     log.info("sales ledger worker started")
     while True:
         try:

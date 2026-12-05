@@ -2,6 +2,9 @@ x-store: &store
   STORE_ID: ${STORE_ID:-STORE-001}
   # Development tokens, one per terminal. Real terminals would be provisioned with their own secrets.
   TERMINAL_TOKENS: ${TERMINAL_TOKENS:-POS-001:dev-token-001,POS-002:dev-token-002,POS-003:dev-token-003,POS-004:dev-token-004,POS-005:dev-token-005,POS-006:dev-token-006,POS-007:dev-token-007,POS-008:dev-token-008}
+  # Gift cards, development keys: Central's public key, and this edge's own signing key (registered at Central).
+  CENTRAL_PUBLIC_KEY: ${CENTRAL_PUBLIC_KEY:-i0W4tGMAwNTWUJCHtdOqXmTkrXVLnqeRvsNwLYgckqs=}
+  EDGE_SIGNING_KEY: ${EDGE_SIGNING_KEY:-FVePIJM7USmyjNS5TuM2PGN+MyPV7JZab+b6geLcLSg=}
 
 services:
   store-postgres:
@@ -97,7 +100,14 @@ services:
       DATABASE_URL: postgresql+psycopg://central:central@central-db:5432/central
       STORE_TOKENS: ${STORE_TOKENS:-STORE-001:dev-store-token-001}
       STORE_SETTINGS: '{"STORE-001": {"timezone": "Asia/Kolkata", "currency": "INR", "business_day_start": "02:00"}}'
-    command: ["alembic", "upgrade", "head"]
+      # Development only: also provisions STORE-001..STORE-300 with test tokens dev-store-token-001..300.
+      DEV_STORE_COUNT: ${DEV_STORE_COUNT:-300}
+      # Development values, like the tokens above. A real deployment injects its own key from a secret store.
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-dev-operator-token}
+      GIFT_CARD_SIGNING_KEY: ${GIFT_CARD_SIGNING_KEY:-5jGhB9iQQIjz76k95id04NcraH3seKnhh0HCr8TUz6U=}
+      STORE_EDGE_KEYS: ${STORE_EDGE_KEYS:-STORE-001:HnmjiZ/2a33IHkuqJh8OBmlwgmxj9u9doq7lqzj7W2E=}
+    # Migrations change the schema; the seed then adds settings for any configured store that has none yet.
+    command: ["sh", "-c", "alembic upgrade head && python -m app.seed_stores"]
     networks: [central]
     depends_on:
       central-db:
@@ -133,6 +143,17 @@ services:
   sales-ledger-worker:
     build: *central-build
     command: ["python", "-m", "app.sales_ledger"]
+    restart: unless-stopped
+    environment: *central-env
+    networks: [central]
+    depends_on:
+      central-migrate:
+        condition: service_completed_successfully
+
+  # Reconciles offline gift-card redemptions that the store edges upload. Safe to run more than one.
+  gift-card-worker:
+    build: *central-build
+    command: ["python", "-m", "app.gift_card_reconciliation"]
     restart: unless-stopped
     environment: *central-env
     networks: [central]

@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import uuid
@@ -6,6 +7,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import create_engine, text
 
 CENTRAL_DIR = Path(__file__).resolve().parents[1]
@@ -14,6 +16,12 @@ os.environ["DATABASE_URL"] = f"postgresql+psycopg://central:central@{DB_HOST}/ce
 os.environ["STORE_TOKENS"] = "STORE-001:token-001,STORE-002:token-002"
 os.environ["STORE_SETTINGS"] = json.dumps({store: {"timezone": "Asia/Kolkata", "currency": "INR"}
                                            for store in ("STORE-001", "STORE-002")})
+os.environ["OPERATOR_TOKEN"] = "operator-token"
+SIGNING_KEY = Ed25519PrivateKey.generate()
+os.environ["GIFT_CARD_SIGNING_KEY"] = base64.b64encode(SIGNING_KEY.private_bytes_raw()).decode()
+EDGE_KEYS = {store: Ed25519PrivateKey.generate() for store in ("STORE-001", "STORE-002")}
+os.environ["STORE_EDGE_KEYS"] = ",".join(f"{store}:{base64.b64encode(key.public_key().public_bytes_raw()).decode()}"
+                                         for store, key in EDGE_KEYS.items())
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -46,7 +54,9 @@ def empty_database() -> None:
         conn.execute(text("""
             TRUNCATE event_log, ingestion_batches, processing_jobs, financial_event_processing, sale_cases,
                      sale_actions, financial_ledger_entries, store_day_sales_totals, store_business_days,
-                     financial_event_context
+                     financial_event_context, gift_cards, gift_card_funding_lots, gift_card_ledger_entries,
+                     gift_card_permits, gift_card_permit_allocations, gift_card_redemptions, gift_card_control_events,
+                     gift_card_overspend_incidents, store_day_gift_card_totals
         """))
 
 

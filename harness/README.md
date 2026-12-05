@@ -20,3 +20,10 @@ Planned contents:
   concurrent duplicates, restarts, SIGKILL mid-stream, six-hour WAN outage.
 - `load_test.sh`: unthrottled eight-terminal run; writes `reports/load-*.json`
   (throughput, p50/p95/p99) and `reports/load-*.stats.txt` (CPU, memory, DB connections).
+
+## Smoke replay (built)
+
+- `smoke_replay.py`: **smoke test, not the DoD run.** It sends a few thousand events per run to central-lb
+  for any provisioned stores. Sales, returns and voids are dated over the last 47 hours and shuffled. About 3%
+  are orphan returns, sent before their sale, and 12% are sent again in later batches. It computes the expected
+  net change per store itself and waits until central's totals moved by exactly that much.

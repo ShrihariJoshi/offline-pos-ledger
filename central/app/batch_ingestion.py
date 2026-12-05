@@ -4,6 +4,7 @@ from sqlalchemy.engine import Engine, Row
 
 from app import business_days, repository
 from app.config import REPLICA_ID
+from app.gift_card_reconciliation import EVENT_TYPES as GIFT_CARD_EVENT_TYPES, PROCESSOR as GIFT_CARDS
 from app.sales_ledger import FINANCIAL_EVENT_TYPES, PROCESSOR as SALES_LEDGER
 from app.sales_projector import referenced_sale
 from app.schemas import BatchReceipt, EventBatch
@@ -37,7 +38,7 @@ def ingest_batch(engine: Engine, batch: EventBatch) -> BatchReceipt:
         # Inserting in event_id order means two batches sharing events always lock rows in
         # the same order, so they wait for each other instead of deadlocking.
         ordered = [unique[event_id] for event_id in sorted(unique)]
-        financial = [event for event, _ in ordered if event.event_type in FINANCIAL_EVENT_TYPES]
+        financial = [event for event, _ in ordered if event.event_type in FINANCIAL_EVENT_TYPES + GIFT_CARD_EVENT_TYPES]
         # Before storing: locks the business days involved and takes the receipt time.
         accepted = financial and business_days.accept(conn, batch.store_id, [e.occurred_at for e in financial])
         inserted = repository.insert_new_events(conn, batch.batch_id, ordered)
@@ -46,13 +47,15 @@ def ingest_batch(engine: Engine, batch: EventBatch) -> BatchReceipt:
         if conflicts:
             raise EventConflict(conflicts)  # leaving the block rolls back the whole batch
 
-        # Committed with the events, so a new sale, return or void can never be stored without its
-        # receipt context and job. Duplicates keep the context of their first delivery.
+        # Committed with the events, so a new sale, return, void or gift-card redemption can never be stored
+        # without its receipt context and job. Duplicates keep the context of their first delivery.
         new_financial = [event for event in financial if event.event_id in inserted]
         if new_financial:
             business_days.record_context(conn, batch.store_id, batch.batch_id, accepted,
                                          [(e, referenced_sale(e.event_type, e.payload)) for e in new_financial])
-            repository.create_processing_job(conn, batch.store_id, batch.batch_id, SALES_LEDGER)
+            for processor, types in ((SALES_LEDGER, FINANCIAL_EVENT_TYPES), (GIFT_CARDS, GIFT_CARD_EVENT_TYPES)):
+                if any(e.event_type in types for e in new_financial):
+                    repository.create_processing_job(conn, batch.store_id, batch.batch_id, processor)
 
         row = repository.record_counts(conn, batch, new_events=len(inserted),
                                        duplicate_events=len(batch.events) - len(inserted))
