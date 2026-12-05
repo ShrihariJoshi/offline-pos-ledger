@@ -32,3 +32,8 @@ STORE_SETTINGS = {
 }
 SALES_LEDGER_POLL_SECONDS = float(os.environ.get("SALES_LEDGER_POLL_SECONDS", "1"))
 BUSINESS_DAY_CLOSE_POLL_SECONDS = float(os.environ.get("BUSINESS_DAY_CLOSE_POLL_SECONDS", "5"))
+# How far ahead of Central's clock a terminal may date an event (clock drift). Later events are kept and
+# rejected as FUTURE_EVENT_TIMESTAMP, so a wrong clock cannot open or post to a future business day.
+FUTURE_EVENT_TOLERANCE_SECONDS = int(os.environ.get("FUTURE_EVENT_TOLERANCE_SECONDS", "300"))
+# A day CLOSING for longer than this is reported as stalled. It keeps waiting: nothing is force-closed.
+CLOSE_STALL_WARNING_SECONDS = int(os.environ.get("CLOSE_STALL_WARNING_SECONDS", "300"))

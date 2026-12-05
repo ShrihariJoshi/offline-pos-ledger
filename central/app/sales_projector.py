@@ -85,8 +85,15 @@ def referenced_sale(event_type: str, payload: dict) -> UUID | None:
         return None
 
 
+def reject_future(event: dict) -> None:
+    if event.get("future_timestamp"):
+        raise Rejected("FUTURE_EVENT_TIMESTAMP",
+                       f"occurred_at {event['occurred_at']} is further ahead of Central's clock than allowed")
+
+
 def parse_sale(event: dict) -> Sale:
-    """`event` is an event_log row plus the currency and business_date of its receipt context."""
+    """`event` is an event_log row plus the currency, business_date and flags of its receipt context."""
+    reject_future(event)
     payload = event["payload"]
     if not positive_int(payload.get("total_minor")):
         raise Rejected("INVALID_AMOUNT", f"total_minor must be a positive integer, got {payload.get('total_minor')!r}")
@@ -97,6 +104,7 @@ def parse_sale(event: dict) -> Sale:
 
 
 def parse_action(event: dict) -> Action:
+    reject_future(event)
     payload = event["payload"]
     sale_event_id = referenced_sale(event["event_type"], payload)
     if sale_event_id is None:

@@ -9,20 +9,29 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 
-from app import sales_ledger
+from app import business_days, config, sales_ledger
 from app.business_days import SettingsVersion, business_date
 from app.db import engine
 from app.sales_ledger import (
-    claim_job, process_job, process_next_job, rebuild_totals, settle_arrived_references, stored_totals,
+    broken_corrections, claim_job, process_job, process_next_job, rebuild_totals, settle_arrived_references,
+    stored_totals,
 )
 from terminal_simulator.event_generator import EventGenerator
 from terminal_simulator.scenarios import dependents_first, shuffled_within, with_retries
 from tests.conftest import count, empty_database
 
-# Far in the future, so every business day is still open and these tests do not depend on when they run.
-# Closing and lateness are tested in test_business_day_close.py.
+# Closing and lateness are tested in test_business_day_close.py. Here every batch is accepted when business
+# date 2100-12-04 opens, so each effect posts on the day it happened whatever day the tests run.
 NOON = datetime(2100, 12, 4, 6, 30, tzinfo=timezone.utc)  # 12:00 in Kolkata, business date 2100-12-04
+OPENING = datetime(2100, 12, 3, 20, 30, tzinfo=timezone.utc)  # 02:00 in Kolkata on 2100-12-04
 TOKENS = {"STORE-001": "token-001", "STORE-002": "token-002"}
+
+
+@pytest.fixture(autouse=True)
+def accepted_at_the_opening(monkeypatch):
+    monkeypatch.setattr(business_days, "database_now", lambda conn: OPENING)
+    # These tests date events up to a few days after OPENING; that is not the clock skew under test.
+    monkeypatch.setattr(config, "FUTURE_EVENT_TOLERANCE_SECONDS", 30 * 86400)
 
 
 def event(event_type: str, payload: dict, store: str = "STORE-001", at: datetime = NOON) -> dict:
@@ -101,19 +110,7 @@ def assert_rebuild_matches() -> None:
     """Every column of every store-day equals a rebuild from scratch, and every correction has its lineage."""
     with engine.connect() as conn:
         assert rebuild_totals(conn) == stored_totals(conn)
-        broken = conn.execute(text("""
-            SELECT c.ledger_entry_id FROM financial_ledger_entries c
-            LEFT JOIN financial_ledger_entries o ON o.ledger_entry_id = c.corrects_entry_id
-            LEFT JOIN financial_event_processing p ON p.event_id = c.source_event_id
-            WHERE c.entry_type LIKE '%_CORRECTION'
-              AND (o.ledger_entry_id IS NULL OR c.entry_type <> o.entry_type || '_CORRECTION'
-                   OR c.source_event_id <> o.source_event_id OR c.sale_event_id <> o.sale_event_id
-                   OR c.amount_minor <> -o.amount_minor OR c.currency <> o.currency
-                   OR c.economic_business_date <> o.economic_business_date
-                   OR c.posting_business_date <> o.posting_business_date
-                   OR c.correction_reason IS DISTINCT FROM p.error_code)
-        """)).all()
-    assert broken == []
+        assert broken_corrections(conn) == []
 
 
 # Jobs
@@ -436,7 +433,7 @@ def test_totals_never_show_part_of_a_batch(client, monkeypatch):
     worker.join()
     after = client.get(url, headers=auth).json()
 
-    assert during["days"] == [] and during["freshness"]["pending_jobs"] == 1
+    assert [d["gross_sales_minor"] for d in during["days"]] == [0] and during["freshness"]["pending_jobs"] == 1
     assert [(d["gross_sales_minor"], d["net_sales_minor"]) for d in after["days"]] == [(1000, 0)]
 
 
@@ -521,7 +518,7 @@ def test_unprocessed_batches_show_as_lag(client):
     body = client.get("/api/v1/stores/STORE-001/daily-totals?from=2100-12-04&to=2100-12-04",
                       headers={"Authorization": "Bearer token-001"}).json()
 
-    assert body["days"] == []
+    assert [(d["net_sales_minor"], d["business_day_status"]) for d in body["days"]] == [(0, "OPEN")]
     assert body["freshness"]["pending_jobs"] == 1 and body["freshness"]["oldest_pending_job_created_at"]
 
 

@@ -6,7 +6,7 @@ Run the worker with `python -m app.day_close`. Safe to run more than one and to 
 import hashlib
 import json
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine, RowMapping
@@ -25,13 +25,36 @@ log = configure_logging("day_close")
 
 def close_due_days(engine: Engine) -> dict[tuple[str, date], str]:
     """One pass over every day past its cutoff, oldest first. Returns each day's status afterwards."""
+    open_business_days(engine)
     with engine.connect() as conn:
         due = conn.execute(text("""
             SELECT store_id, business_date FROM store_business_days
             WHERE status <> 'CLOSED' AND scheduled_close_at <= :now
             ORDER BY store_id, business_date
         """), {"now": business_days.database_now(conn)}).all()
-    return {(store_id, day): close_day(engine, store_id, day) for store_id, day in due}
+    statuses = {(store_id, day): close_day(engine, store_id, day) for store_id, day in due}
+    warn_stalled_closes(engine)
+    return statuses
+
+
+def open_business_days(engine: Engine) -> None:
+    """Gives every configured store a row for each business date from its latest one up to today, sales or
+    not, so a day without activity still closes, with zero totals and a hash. Days before a store's first
+    row (before it went live) are not created."""
+    with engine.connect() as conn:
+        stores = conn.execute(text("SELECT DISTINCT store_id FROM store_settings_versions ORDER BY 1")).scalars().all()
+    for store_id in stores:
+        with engine.begin() as conn:
+            business_days.lock_settings(conn, store_id)
+            versions = business_days.load_versions(conn, store_id)
+            today = business_days.business_date(business_days.database_now(conn), versions)
+            latest = conn.execute(text("""
+                SELECT max(business_date) FROM store_business_days WHERE store_id = :store_id AND business_date <= :today
+            """), {"store_id": store_id, "today": today}).scalar()
+            first = latest + timedelta(days=1) if latest else today
+            days = {first + timedelta(days=n) for n in range((today - first).days + 1)}
+            if days:
+                business_days.lock_days(conn, store_id, days, versions)
 
 
 def close_day(engine: Engine, store_id: str, day: date) -> str:
@@ -136,6 +159,51 @@ def close_hash(store_id: str, day: date, currency: str, totals: dict) -> str:
     canonical = json.dumps([["store_id", store_id], ["business_date", day.isoformat()], ["currency", currency],
                             *([c, int(totals[c])] for c in SNAPSHOT_COLUMNS)], separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def closing_days(conn: Connection, store_id: str | None = None, day: date | None = None) -> list[dict]:
+    """Why each CLOSING day is still waiting, and whether it has waited longer than the warning threshold."""
+    rows = conn.execute(text("""
+        SELECT d.store_id, d.business_date, d.closing_started_at, d.close_failures, d.last_close_error,
+               (SELECT count(*) FROM store_business_days e WHERE e.store_id = d.store_id
+                  AND e.business_date < d.business_date AND e.status <> 'CLOSED') AS earlier_days_not_closed,
+               count(j.job_id) AS blocking_jobs,
+               extract(epoch FROM now() - min(j.created_at))::int AS oldest_blocking_job_age_seconds,
+               coalesce(sum(j.error_count), 0) AS job_retries,
+               (array_agg(j.last_error ORDER BY j.error_count DESC, j.job_id)
+                    FILTER (WHERE j.last_error IS NOT NULL))[1] AS last_job_error
+        FROM store_business_days d
+        LEFT JOIN processing_jobs j ON j.store_id = d.store_id AND j.status = 'PENDING' AND EXISTS (
+            SELECT 1 FROM financial_event_context c
+            WHERE c.store_id = j.store_id AND c.first_batch_id = j.batch_id AND c.first_received_at < d.scheduled_close_at)
+        WHERE d.status = 'CLOSING' AND (CAST(:store_id AS text) IS NULL OR d.store_id = :store_id)
+          AND (CAST(:day AS date) IS NULL OR d.business_date = :day)
+        GROUP BY d.store_id, d.business_date
+        ORDER BY d.store_id, d.business_date
+    """), {"store_id": store_id, "day": day}).mappings().all()
+    now = business_days.database_now(conn)
+    return [{
+        "store_id": row["store_id"], "business_date": row["business_date"],
+        "closing_started_at": row["closing_started_at"],
+        "closing_seconds": int((now - row["closing_started_at"]).total_seconds()),
+        "stalled": now - row["closing_started_at"] >= timedelta(seconds=config.CLOSE_STALL_WARNING_SECONDS),
+        "blocking_jobs": row["blocking_jobs"], "earlier_days_not_closed": row["earlier_days_not_closed"],
+        "oldest_blocking_job_age_seconds": row["oldest_blocking_job_age_seconds"],
+        "retries": row["job_retries"] + row["close_failures"],
+        "last_error": row["last_job_error"] or row["last_close_error"],
+    } for row in rows]
+
+
+def warn_stalled_closes(engine: Engine) -> None:
+    """A warning only: the day keeps waiting for its jobs however long that takes."""
+    with engine.connect() as conn:
+        stalled = [d for d in closing_days(conn) if d["stalled"]]
+    for d in stalled:
+        log.warning("close stalled", extra={
+            "store_id": d["store_id"], "business_date": d["business_date"], "status": "CLOSING",
+            "closing_seconds": d["closing_seconds"], "blocking_jobs": d["blocking_jobs"],
+            "oldest_blocking_job_age_seconds": d["oldest_blocking_job_age_seconds"], "retries": d["retries"],
+            "error_category": d["last_error"] and d["last_error"].split(":")[0]})
 
 
 def changed_closed_days(conn: Connection) -> list[str]:

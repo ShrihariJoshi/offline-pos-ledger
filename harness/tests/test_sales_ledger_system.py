@@ -2,7 +2,7 @@
 import json
 import subprocess
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -44,6 +44,8 @@ def test_out_of_order_store_traffic_gives_totals_equal_to_a_rebuild():
     report = run_simulator_in_store_lan(
         "--seed", str(time.time_ns()), "--events-per-terminal", "300", "--interval-seconds", "60", "--rate", "0",
         "--retry-rate", "0.1", "--late-rate", "0.1", "--shuffle-window", "6", "--dependents-first",
+        # 300 events a minute apart: start 6 hours ago so none is dated beyond Central's clock-skew tolerance.
+        "--start", (datetime.now(timezone.utc) - timedelta(hours=6)).isoformat(),
     )
     assert set(report["outcomes"]) == {STORED}
 

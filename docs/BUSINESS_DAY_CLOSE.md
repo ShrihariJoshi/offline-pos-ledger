@@ -25,10 +25,15 @@ be after today and after every business day already in use. The currency cannot 
 
 In the ingestion transaction, for a batch with sales, returns or voids:
 
-1. share-lock the settings, then create and `FOR SHARE` lock the `store_business_days` rows for every
-   economic date in the batch and for the current date, in date order;
+1. take the store's receipt lock (an advisory lock held until commit), then share-lock the settings, then
+   create and `FOR SHARE` lock the `store_business_days` rows for every economic date in the batch (except
+   events beyond the clock-skew tolerance) and for the current date, in date order;
 2. read the database clock (locking one more day if it passed 02:00 while waiting);
 3. store the events, one immutable `financial_event_context` row per **new** event, and the ledger job.
+   Every event of the batch gets the same `receipt_seq` from one sequence.
+
+Because the receipt lock is held from taking `receipt_seq` until commit, a store's batches commit in
+`receipt_seq` order: a worker that can see a batch can see every batch of that store accepted before it.
 
 The close worker (`central/app/day_close.py`) takes the same row `FOR UPDATE`, so it waits for any batch
 still being stored. Lateness is decided by `first_received_at` against the cutoff, never by worker or
@@ -42,11 +47,21 @@ scheduler timing: an event accepted at or after the cutoff is late even if nothi
 a day that was still open when the deciding event arrived gets the effect, and otherwise the day open at that
 moment does (never a closed day in between).
 
-The **deciding event** is found by replaying a sale's accepted facts in receipt order: a parked return or
-void is decided by the sale that makes it resolvable; a later action, or the fact that forces a correction,
-decides its own effects. The ledger worker therefore reads every accepted fact for a sale
-(`financial_event_context.referenced_event_id`), not only those whose jobs have run, so the result does not
-depend on which job a worker takes first.
+The **deciding event** is found by replaying a sale's accepted facts one batch at a time in `receipt_seq`
+order: a parked return or void is decided by the sale that makes it resolvable; a later action, or the fact
+that forces a correction, decides its own effects. The ledger worker therefore reads every accepted fact for a
+sale (`financial_event_context.referenced_event_id`), not only those whose jobs have run, so the result does
+not depend on which job a worker takes first.
+
+**Ties.** Two batches can have the same `first_received_at`. They are still replayed in `receipt_seq` order,
+the order they committed in. Inside one batch the projector's own order applies: `(occurred_at, event_id)`
+picks the winning void, and an effect's deciding event is its own source, else its cause, else the sale.
+
+**Corrections across days.** A correction cancels one entry: same source event, the base type plus
+`_CORRECTION`, the same economic date, the opposite amount, and `corrects_entry_id` naming the original. It
+posts on the original's posting day if that day was still open when the deciding event arrived, otherwise on
+the day open then. In that case it is an adjustment and `adjusts_ledger_entry_id` also names the original. A
+trigger rejects any correction that does not mirror its original this way; `verify` also checks the reason.
 
 An entry is an adjustment when posting and economic dates differ: `is_adjustment`,
 `adjustment_for_business_date` (the economic date), `adjusts_ledger_entry_id` (the corrected entry; else the
@@ -56,9 +71,24 @@ sale's entry for a late return or void, the return's for a late reversal; null f
 Consequence: a day's columns can be negative. A return blocked after its day closed leaves a positive
 `RETURN_CORRECTION` on the open day, which shows there as negative `returns_minor`.
 
+## Clock skew
+
+A terminal may date an event up to `FUTURE_EVENT_TOLERANCE_SECONDS` (default 300, five minutes) ahead of
+Central's clock at acceptance. Terminals sync their clocks with the store; more than five minutes ahead means
+a wrong clock, and it is far smaller than a business day. An event dated further ahead is stored in the event
+log as received, marked `future_timestamp` in its context, and gets the outcome `REJECTED
+FUTURE_EVENT_TIMESTAMP`. It never posts and never creates a business-day row for its date. A return or void
+naming such a sale is rejected `SALE_REJECTED`. The mark is fixed at receipt; reprocessing such an event later
+would be an operator decision and is not built.
+
 ## Closing
 
     OPEN --(cutoff reached)--> CLOSING --(drained)--> CLOSED
+
+Every pass first gives each configured store a row for every business date from its latest row up to today,
+so a day without any sales still opens, closes with zero totals and gets a hash. No ledger entries are made
+for it. A store's first row is the first day the close worker or ingestion sees it; earlier dates are not
+filled in.
 
 - Transaction 1: lock the day, set `CLOSING`, `closing_started_at` and `close_event_watermark` (highest
   `ingest_seq` among events accepted before the cutoff).
@@ -68,6 +98,12 @@ Consequence: a day's columns can be negative. A return blocked after its day clo
 
 A crash leaves the day `OPEN` or `CLOSING` and the next pass resumes it. Closing a `CLOSED` day returns the
 stored record. Several close workers serialise on the row lock.
+
+**Stalled closes.** A day stays `CLOSING` as long as an eligible job fails; it is never forced. Once it has
+been `CLOSING` for `CLOSE_STALL_WARNING_SECONDS` (default 300), every close pass logs a `close stalled` warning
+with the store, date, seconds in `CLOSING`, blocking jobs, oldest blocking job age, retries and error
+category. The business-day API's `closing` field and `/metrics` `stalled_closes` show the same, plus the last
+technical error.
 
 **Close hash:** SHA-256 of compact JSON pairs in fixed order: `store_id`, `business_date`, `currency`, gross,
 returns, voids, void return reversals, net, adjustment count, adjustment net. No timestamps or database ids.
@@ -96,29 +132,35 @@ returns, voids, void return reversals, net, adjustment count, adjustment net. No
  "frozen_totals": {"gross_sales_minor": 1000, "returns_minor": 0, "voids_minor": 0,
                    "void_return_reversals_minor": 0, "net_sales_minor": 1000,
                    "adjustment_count": 0, "adjustment_net_minor": 0},
- "close_hash": "...", "pending_eligible_jobs": 0, "unresolved_references": 0}
+ "close_hash": "...", "pending_eligible_jobs": 0, "unresolved_references": 0, "closing": null}
 ```
 
+For a `CLOSING` day, `closing` is
+`{"closing_seconds": 360, "stalled": true, "blocking_jobs": 1, "earlier_days_not_closed": 0,
+"oldest_blocking_job_age_seconds": 420, "retries": 3, "last_error": "RuntimeError: ..."}`.
+The daily totals list every business day of the range, with zeros for days without sales.
+
 There is no manual close endpoint. `GET /metrics` (replica ports only) adds `business_days`: days by status,
-closing days waiting for jobs, oldest closing age, close attempts and failures, successful closes, late
-adjustment count and net, closed-day write rejections, last successful close.
+closing days waiting for jobs, oldest closing age, stalled closes, close attempts and failures, successful
+closes, late adjustment count and net, closed-day write rejections, last successful close.
 
 ## Verify
 
 `python -m app.sales_ledger verify` checks that the event log explains the ledger (by economic date), the
-ledger explains the totals (by posting date), and every closed day still matches its totals and hash.
+ledger explains the totals (by posting date), every closed day still matches its totals and hash, and every
+correction mirrors the entry it cancels.
 
 ## Known limitations
 
 - `TRUNCATE`, disabling triggers and dropping tables are not blocked: they need the database owner, and the
   services connect as the owner. A separate restricted role is not set up.
-- A job that keeps failing keeps its day, and every later day of that store, in `CLOSING`. It shows in
-  `/metrics` and in `last_error`; nothing alerts.
-- A day is closed only if it has a row, which any financial batch accepted that day (or dated to it) creates.
-  A day with no traffic has no record and no hash.
-- A sale dated in the future (wrong terminal clock) posts to that future day; there is no skew limit.
-- Two events whose acceptance times straddle 02:00 by less than their own transaction time, with two
-  competing voids, could be replayed slightly differently; totals over both days are unaffected.
+- A job that keeps failing keeps its day, and every later day of that store, in `CLOSING`. After five
+  minutes this is logged and reported as stalled; sending the warning on to someone is not built.
+- Days before a store's first business-day row are not created.
+- The receipt lock serialises financial batches of one store at Central. Each store has one sync worker, so
+  this costs little, but it is a per-store throughput limit.
+- An event rejected for clock skew stays rejected; there is no way to reprocess it.
+- Stores used by the recovery tests (`STORE-T...`) stay in the development database and get a day row a day.
 - Entries written before migration 0003 stay on their economic date and have no `decision_event_id`.
 - A settings change cannot change the currency.
 - The close hash is stored beside the data it covers: it detects accidental change, not a malicious owner.

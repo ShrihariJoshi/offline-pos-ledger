@@ -3,7 +3,8 @@ import logging
 
 # Identifiers and counts only: never payloads, customer ids or tokens.
 LOG_FIELDS = ("job_id", "store_id", "batch_id", "outcome", "events", "entries_inserted", "duration_ms",
-              "error_category", "business_date", "status", "cutoff", "close_hash")
+              "error_category", "business_date", "status", "cutoff", "close_hash", "closing_seconds",
+              "blocking_jobs", "oldest_blocking_job_age_seconds", "retries")
 
 
 class JsonFormatter(logging.Formatter):

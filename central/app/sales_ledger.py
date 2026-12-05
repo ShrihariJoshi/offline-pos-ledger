@@ -113,7 +113,8 @@ def fetch_events(conn: Connection, where: str, **params) -> list[dict]:
     """event_log rows with their receipt context (null for events that are not financial)."""
     return [dict(row) for row in conn.execute(text(f"""
         SELECT e.event_id, e.store_id, e.event_type, e.payload, e.occurred_at, s.currency,
-               c.economic_business_date AS business_date, c.first_received_at, c.received_business_date
+               c.economic_business_date AS business_date, c.received_business_date, c.receipt_seq,
+               c.future_timestamp
         FROM event_log e
         LEFT JOIN financial_event_context c ON c.event_id = e.event_id
         LEFT JOIN store_settings_versions s ON s.store_id = c.store_id AND s.version = c.settings_version
@@ -181,8 +182,9 @@ def resolve_cases(conn: Connection, case_ids: list[UUID]) -> list[Effect]:
 def resolve_case(conn: Connection, sale_event_id: UUID) -> list[Effect]:
     """Re-projects one locked sale from every accepted fact and appends whatever the ledger is missing.
 
-    The facts are replayed in the order Central accepted them, so the day that receives each effect
-    depends on when its events arrived and not on when, or in which order, workers got to them.
+    The facts are replayed one accepted batch at a time, in receipt order, so the day that receives each
+    effect depends on when its events arrived and not on when, or in which order, workers got to them.
+    Batches accepted at the same instant are still ordered, by receipt_seq.
     """
     referenced = next(iter(fetch_events(conn, "e.event_id = :id", id=sale_event_id)), None)
     naming = fetch_events(conn, "c.referenced_event_id = :id", id=sale_event_id)
@@ -193,16 +195,16 @@ def resolve_case(conn: Connection, sale_event_id: UUID) -> list[Effect]:
     inserted = []
     if referenced and referenced["event_type"] == "sale":
         facts = {e["event_id"]: e for e in [referenced, *naming]}
-        for received_at in sorted({e["first_received_at"] for e in facts.values()}):
-            known = {i for i, e in facts.items() if e["first_received_at"] <= received_at}
+        for step in sorted({e["receipt_seq"] for e in facts.values()}):
+            known = {i for i, e in facts.items() if e["receipt_seq"] <= step}
             projection = project(referenced if sale_event_id in known else None,
                                  [a for a in actions if a.event_id in known])
-            visible = [entry for entry, decided_at in posted if decided_at <= received_at]
-            arrived = {i for i in known if facts[i]["first_received_at"] == received_at}
+            visible = [entry for entry, decided in posted if decided <= step]
+            arrived = {i for i in known if facts[i]["receipt_seq"] == step}
             for effect in missing_entries(projection, visible):
                 entry = post(conn, effect, decision_event(effect, arrived, facts), posted)
                 if entry:
-                    posted.append((entry, received_at))
+                    posted.append((entry, step))
                     inserted.append(entry)
 
     final = project(referenced, actions)
@@ -222,19 +224,19 @@ def resolve_case(conn: Connection, sale_event_id: UUID) -> list[Effect]:
 
 
 def posted_entries(conn: Connection, sale_event_id: UUID) -> list[tuple]:
-    """(entry, when the event that decided it was accepted) for everything already in the ledger."""
+    """(entry, receipt_seq of the event that decided it) for everything already in the ledger."""
     rows = conn.execute(text("""
         SELECT l.source_event_id, l.sale_event_id, l.store_id, l.entry_type, l.amount_minor, l.currency, l.occurred_at,
                l.economic_business_date AS business_date, l.caused_by_event_id, l.ledger_entry_id,
                l.corrects_entry_id, l.correction_reason, l.posting_business_date,
-               coalesce(d.first_received_at,  -- entries from before migration 0003 have no decision event
-                        (SELECT max(first_received_at) FROM financial_event_context
-                         WHERE event_id IN (l.source_event_id, l.sale_event_id, l.caused_by_event_id))) AS decided_at
+               coalesce(d.receipt_seq,  -- entries from before migration 0003 have no decision event
+                        (SELECT max(receipt_seq) FROM financial_event_context
+                         WHERE event_id IN (l.source_event_id, l.sale_event_id, l.caused_by_event_id))) AS decided
         FROM financial_ledger_entries l
         LEFT JOIN financial_event_context d ON d.event_id = l.decision_event_id
         WHERE l.sale_event_id = :id
     """), {"id": sale_event_id}).mappings()
-    return [(Effect(**{k: v for k, v in row.items() if k != "decided_at"}), row["decided_at"]) for row in rows]
+    return [(Effect(**{k: v for k, v in row.items() if k != "decided"}), row["decided"]) for row in rows]
 
 
 def decision_event(effect: Effect, arrived: set, facts: dict) -> dict:
@@ -369,6 +371,26 @@ def without_empty_days(totals: dict) -> dict:
     return {key: columns for key, columns in totals.items() if any(columns.values())}
 
 
+def broken_corrections(conn: Connection) -> list[int]:
+    """Corrections that do not mirror the entry they cancel. A correction may post on a later day than the
+    original (its day may have closed), and then must be an adjustment pointing at the original."""
+    return conn.execute(text("""
+        SELECT c.ledger_entry_id FROM financial_ledger_entries c
+        LEFT JOIN financial_ledger_entries o ON o.ledger_entry_id = c.corrects_entry_id
+        LEFT JOIN financial_event_processing p ON p.event_id = c.source_event_id
+        WHERE c.entry_type LIKE '%_CORRECTION'
+          AND (o.ledger_entry_id IS NULL OR c.entry_type <> o.entry_type || '_CORRECTION'
+               OR c.source_event_id <> o.source_event_id OR c.sale_event_id <> o.sale_event_id
+               OR c.amount_minor <> -o.amount_minor OR c.currency <> o.currency
+               OR c.economic_business_date <> o.economic_business_date
+               OR c.posting_business_date < o.posting_business_date
+               OR (c.posting_business_date <> o.posting_business_date
+                   AND c.adjusts_ledger_entry_id IS DISTINCT FROM o.ledger_entry_id)
+               OR c.correction_reason IS DISTINCT FROM p.error_code)
+        ORDER BY 1
+    """)).scalars().all()
+
+
 def verify(engine: Engine) -> bool:
     """The event log must explain the ledger, the ledger the totals, and the totals every closed day."""
     with engine.connect() as conn:
@@ -377,11 +399,12 @@ def verify(engine: Engine) -> bool:
             "totals_by_posting_date": (ledger_totals(conn, "posting"), stored_totals(conn)),
         }
         changed_closes = changed_closed_days(conn)
+        broken = broken_corrections(conn)
     differences = {
         name: {str(key): {"expected": expected.get(key), "found": found.get(key)}
                for key in expected.keys() | found.keys() if expected.get(key) != found.get(key)}
         for name, (expected, found) in checks.items()
-    } | {"closed_days": changed_closes}
+    } | {"closed_days": changed_closes, "corrections_without_lineage": broken}
     matches = not any(differences.values())
     print(json.dumps({"days": len(checks["totals_by_posting_date"][0]), "matches": matches,
                       "differences": differences}))

@@ -1,5 +1,7 @@
 """Business-day closing against the real central database, with the database clock under test control."""
+import random
 import threading
+import uuid
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -7,10 +9,12 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 
-from app import business_days, day_close
+from app import business_days, day_close, sales_ledger
+from app.batch_ingestion import ingest_batch
 from app.db import engine
-from app.day_close import close_day, close_due_days
-from app.sales_ledger import process_next_job, verify
+from app.day_close import SNAPSHOT_COLUMNS, close_day, close_due_days, close_hash
+from app.sales_ledger import process_next_job, settle_arrived_references, verify
+from app.schemas import EventBatch
 from tests.conftest import count, empty_database
 from tests.test_sales_ledger import Crash, ledger, ret, run_jobs, sale, status, upload, void
 
@@ -38,11 +42,11 @@ def clock(client, monkeypatch):
     return clock
 
 
-def day_row(day: date = MONDAY) -> dict:
+def day_row(day: date = MONDAY, store: str = "STORE-001") -> dict:
     with engine.connect() as conn:
         return dict(conn.execute(text(
-            "SELECT * FROM store_business_days WHERE store_id = 'STORE-001' AND business_date = :day"
-        ), {"day": day}).mappings().one())
+            "SELECT * FROM store_business_days WHERE store_id = :store AND business_date = :day"
+        ), {"day": day, "store": store}).mappings().one())
 
 
 def totals(day: date) -> tuple:
@@ -68,8 +72,9 @@ def entries(source: dict) -> list[tuple]:
         """), {"id": source["event_id"]})]
 
 
-def close() -> dict:
-    return {day: result for (_, day), result in close_due_days(engine).items()}
+def close(store: str = "STORE-001") -> dict:
+    """One pass of the close worker; the resulting status of each of the store's due days."""
+    return {day: result for (s, day), result in close_due_days(engine).items() if s == store}
 
 
 def closed_monday(client, clock, *events: dict) -> dict:
@@ -244,8 +249,16 @@ def test_correction_after_the_close_is_posted_on_the_open_day(client, clock):
         ("RETURN", -600, MONDAY, MONDAY, None, None, first["event_id"]),
         ("RETURN_CORRECTION", 600, MONDAY, TUESDAY, MONDAY, "RETURN", second["event_id"]),
     ]
+    with engine.connect() as conn:  # it names the entry it cancels, and why, though it posts on another day
+        corrects, reason = conn.execute(text("""
+            SELECT o.entry_type || ' ' || o.posting_business_date, c.correction_reason
+            FROM financial_ledger_entries c JOIN financial_ledger_entries o ON o.ledger_entry_id = c.corrects_entry_id
+        """)).one()
+    assert (corrects, reason) == (f"RETURN {MONDAY}", "RETURNS_EXCEED_SALE")
+    assert totals(MONDAY) == (1000, 600, 0, 0, 400, 0, 0)  # every column of the closed day, unchanged
     assert totals(TUESDAY) == (0, -600, 0, 0, 600, 1, 600)
     assert_frozen(monday)
+    assert monday["close_hash"] == close_hash("STORE-001", MONDAY, "INR", dict(zip(SNAPSHOT_COLUMNS, totals(MONDAY))))
 
 
 def test_earlier_void_arriving_after_the_close_supersedes_the_posted_one(client, clock):
@@ -477,8 +490,8 @@ def test_a_timezone_change_applies_from_a_future_day_and_never_reclassifies_hist
     # Tuesday still opens and closes by the old rules; Wednesday opens when Tuesday closes.
     assert business_days.opens_at(WEDNESDAY, versions) == local(WEDNESDAY, 2)
     assert business_days.opens_at(THURSDAY, versions) == datetime(2026, 12, 3, 2, tzinfo=ZoneInfo("UTC"))
-    clock.set(WEDNESDAY, 12)
-    late_wednesday_utc = sale(200, at=datetime(2026, 12, 3, 1, tzinfo=ZoneInfo("UTC")))  # 06:30 Thursday in Kolkata
+    clock.now = datetime(2026, 12, 3, 1, tzinfo=ZoneInfo("UTC"))  # 06:30 Thursday in Kolkata, still Wednesday in UTC
+    late_wednesday_utc = sale(200, at=clock.now)
     upload(client, late_wednesday_utc)
     run_jobs()
 
@@ -540,3 +553,210 @@ def test_rejected_closed_day_writes_are_counted(client, clock):
         conn.execute(text("UPDATE store_day_sales_totals SET net_sales_minor = 0"))
 
     assert client.get("/metrics").json()["business_days"]["closed_day_write_rejections"] == before + 1
+
+
+# Days without sales
+
+def test_a_store_without_sales_still_opens_and_closes_every_day(client, clock):
+    clock.set(MONDAY, 12)
+    close("STORE-002")  # the first pass gives the store today's row
+    clock.set(THURSDAY, 3)  # the worker then misses Tuesday and Wednesday entirely
+
+    assert close("STORE-002") == {MONDAY: "CLOSED", TUESDAY: "CLOSED", WEDNESDAY: "CLOSED"}
+    zero = {c: 0 for c in SNAPSHOT_COLUMNS}
+    closed = [day_row(day, "STORE-002") for day in (MONDAY, TUESDAY, WEDNESDAY)]
+    for row in closed:
+        assert {c: row[c] for c in SNAPSHOT_COLUMNS} == zero
+        assert row["close_hash"] == close_hash("STORE-002", row["business_date"], "INR", zero)
+    assert len({row["close_hash"] for row in closed}) == 3  # the date is part of what is hashed
+    assert day_row(THURSDAY, "STORE-002")["status"] == "OPEN"
+    assert count("SELECT count(*) FROM financial_ledger_entries") == 0  # nothing artificial was posted
+
+    assert close("STORE-002") == {}  # nothing left to close; the records stand
+    assert [day_row(day, "STORE-002") for day in (MONDAY, TUESDAY, WEDNESDAY)] == closed
+    auth = {"Authorization": "Bearer token-002"}
+    body = client.get(f"/api/v1/stores/STORE-002/business-days/{TUESDAY}", headers=auth).json()
+    assert (body["status"], body["frozen_totals"], body["close_hash"]) == ("CLOSED", zero, closed[1]["close_hash"])
+    days = client.get(f"/api/v1/stores/STORE-002/daily-totals?from={MONDAY}&to={THURSDAY}", headers=auth).json()
+    assert [(d["business_date"], d["net_sales_minor"], d["is_final"]) for d in days["days"]] == [
+        (str(MONDAY), 0, True), (str(TUESDAY), 0, True), (str(WEDNESDAY), 0, True), (str(THURSDAY), 0, False)]
+
+
+# Correction lineage
+
+@pytest.mark.parametrize("change", ["amount_minor = 1", "economic_business_date = '2026-11-29'",
+                                    "adjusts_ledger_entry_id = NULL"])
+def test_a_correction_must_mirror_the_entry_it_corrects(client, clock, change):
+    s = sale(1000, at=local(MONDAY, 10))
+    closed_monday(client, clock, s, ret(s, 300, at=local(MONDAY, 11)))
+
+    with pytest.raises(ProgrammingError, match="does not match the entry"), engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TEMP TABLE c ON COMMIT DROP AS
+            SELECT source_event_id, sale_event_id, store_id, 'RETURN_CORRECTION' AS entry_type, -amount_minor AS
+                   amount_minor, currency, occurred_at, economic_business_date, DATE '2026-12-01' AS
+                   posting_business_date, true AS is_adjustment, economic_business_date AS adjustment_for_business_date,
+                   ledger_entry_id AS adjusts_ledger_entry_id, ledger_entry_id AS corrects_entry_id,
+                   'RETURNS_EXCEED_SALE' AS correction_reason
+            FROM financial_ledger_entries WHERE entry_type = 'RETURN'
+        """))
+        conn.execute(text(f"UPDATE c SET {change}"))
+        conn.execute(text("INSERT INTO financial_ledger_entries (source_event_id, sale_event_id, store_id, entry_type, "
+                          "amount_minor, currency, occurred_at, economic_business_date, posting_business_date, "
+                          "is_adjustment, adjustment_for_business_date, adjusts_ledger_entry_id, corrects_entry_id, "
+                          "correction_reason) SELECT * FROM c"))
+
+
+# Receipt order
+
+def test_batches_accepted_at_the_same_instant_apply_in_receipt_order(client, clock):
+    """The second return pushes the total over the sale. Its batch has the same receipt time as the first
+    return's; whether a worker ran in between must not change the ledger."""
+    s = sale(1000, at=local(MONDAY, 10))
+    first, second = ret(s, 600, at=local(MONDAY, 11)), ret(s, 600, at=local(MONDAY, 12))
+    ledgers = []
+    for processed_between in (False, True):
+        empty_database()
+        upload(client, s)
+        upload(client, first)
+        if processed_between:
+            run_jobs()
+        upload(client, second)
+        run_jobs()
+        assert count("SELECT count(DISTINCT first_received_at) FROM financial_event_context") == 1
+        ledgers.append(sorted(ledger()))
+
+    assert ledgers[0] == ledgers[1] == sorted([(s["event_id"], "SALE", 1000), (first["event_id"], "RETURN", -600),
+                                               (first["event_id"], "RETURN_CORRECTION", 600)])
+
+
+def ingest(*events: dict) -> None:
+    """Straight into ingestion, as a replica does, so it can run on any thread."""
+    ingest_batch(engine, EventBatch.model_validate({"batch_id": str(uuid.uuid4()), "store_id": "STORE-001",
+                                                    "events": list(events)}))
+
+
+def run_together(*targets) -> None:
+    errors = []
+
+    def run(target):
+        try:
+            target()
+        except BaseException as exc:  # reported below, not lost in the thread
+            errors.append(exc)
+    threads = [threading.Thread(target=run, args=(t,)) for t in targets]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert not errors, errors
+
+
+@pytest.mark.parametrize("attempt", range(10))
+def test_competing_voids_either_side_of_the_cutoff(client, clock, monkeypatch, attempt):
+    """The later void is accepted 1 ms before Monday closes, the earlier-dated one 1 ms after, while two
+    ledger workers and two close workers run."""
+    s = sale(1000, at=local(MONDAY, 10))
+    upload(client, s)
+    run_jobs()
+    cutoff = local(TUESDAY, 2)
+    before, after = void(s, at=local(MONDAY, 22)), void(s, at=local(MONDAY, 21))
+    clock.now = cutoff - timedelta(milliseconds=1)
+    accepted, stop = threading.Event(), threading.Event()
+    real_accept = business_days.accept
+
+    def accept(*args):
+        receipt = real_accept(*args)  # clock read, day locks held, not committed yet
+        accepted.set()
+        return receipt
+    monkeypatch.setattr(business_days, "accept", accept)
+    rng = random.Random(attempt)
+
+    def void_after_the_cutoff():
+        assert accepted.wait(10)
+        threading.Event().wait(rng.random() / 200)
+        clock.now = cutoff + timedelta(milliseconds=1)  # the clock moves on only after the first read
+        ingest(after)
+
+    def ledger_worker():
+        while not stop.is_set():
+            if process_next_job(engine) == "idle":
+                settle_arrived_references(engine)
+
+    def close_worker():
+        while close_day(engine, "STORE-001", MONDAY) != "CLOSED":
+            threading.Event().wait(0.001)
+
+    def closers_then_stop():
+        run_together(close_worker, close_worker)
+        stop.set()
+    run_together(lambda: ingest(before), void_after_the_cutoff, ledger_worker, ledger_worker, closers_then_stop)
+    run_jobs()
+
+    monday = day_row()
+    assert (monday["status"], totals(MONDAY)) == ("CLOSED", (1000, 0, 1000, 0, 0, 0, 0))
+    assert monday["close_hash"] == close_hash("STORE-001", MONDAY, "INR", dict(zip(SNAPSHOT_COLUMNS, totals(MONDAY))))
+    assert (status(after), status(before)) == (("APPLIED", None), ("REJECTED", "DUPLICATE_VOID"))
+    assert entries(after) == [("VOID", -1000, MONDAY, TUESDAY, MONDAY, "SALE", after["event_id"])]
+    assert entries(before) == [("VOID", -1000, MONDAY, MONDAY, None, None, before["event_id"]),
+                               ("VOID_CORRECTION", 1000, MONDAY, TUESDAY, MONDAY, "VOID", after["event_id"])]
+    assert totals(TUESDAY) == (0, 0, 0, 0, 0, 2, 0)
+    assert close_day(engine, "STORE-001", MONDAY) == "CLOSED"
+    assert_frozen(monday)
+
+
+# Clock skew
+
+def test_events_dated_beyond_the_clock_skew_tolerance_are_kept_and_rejected(client, clock):
+    clock.set(MONDAY, 12)
+    on_time = sale(100, at=local(MONDAY, 12, 4))  # 4 minutes ahead: within the 5 minute tolerance
+    future = sale(200, at=local(THURSDAY, 12))
+    future_return = ret(on_time, 50, at=local(MONDAY, 12, 6))
+    return_of_future = ret(future, 50, at=local(MONDAY, 11))
+    upload(client, on_time, future, future_return, return_of_future)
+    run_jobs()
+
+    assert status(on_time) == ("APPLIED", None)
+    assert status(future) == status(future_return) == ("REJECTED", "FUTURE_EVENT_TIMESTAMP")
+    assert status(return_of_future) == ("REJECTED", "SALE_REJECTED")
+    assert count("SELECT count(*) FROM event_log") == 4  # kept as received
+    assert count("SELECT count(*) FROM financial_event_context WHERE future_timestamp") == 2
+    assert count("SELECT count(*) FROM store_business_days WHERE business_date > '2026-11-30'") == 0
+    assert totals(MONDAY) == (100, 0, 0, 0, 100, 0, 0)
+    body = client.get(f"/api/v1/stores/STORE-001/daily-totals?from={MONDAY}&to={MONDAY}", headers=AUTH).json()
+    assert body["freshness"]["events_not_applied"] == {"REJECTED": 3}
+
+
+# Stalled closes
+
+def test_a_close_blocked_by_a_failing_job_warns_but_never_forces(client, clock, monkeypatch):
+    upload(client, sale(450, at=local(MONDAY, 11)))
+    real = sales_ledger.add_to_daily_totals
+
+    def broken(conn, entries):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(sales_ledger, "add_to_daily_totals", broken)
+    assert process_next_job(engine) == "failed"
+    warnings = []
+    monkeypatch.setattr(day_close.log, "warning", lambda message, extra: warnings.append(extra))
+
+    clock.set(TUESDAY, 2, 1)
+    assert close()[MONDAY] == "CLOSING" and warnings == []
+    clock.set(TUESDAY, 2, 7)  # six minutes later: past the five minute threshold
+    assert close()[MONDAY] == "CLOSING"  # still waiting, never forced
+
+    (warning,) = [w for w in warnings if w["store_id"] == "STORE-001"]
+    assert (warning["business_date"], warning["closing_seconds"], warning["blocking_jobs"], warning["retries"],
+            warning["error_category"]) == (MONDAY, 360, 1, 1, "RuntimeError")
+    closing = client.get(f"/api/v1/stores/STORE-001/business-days/{MONDAY}", headers=AUTH).json()["closing"]
+    assert (closing["stalled"], closing["closing_seconds"], closing["blocking_jobs"], closing["retries"],
+            closing["earlier_days_not_closed"]) == (True, 360, 1, 1, 0)
+    assert closing["last_error"] == "RuntimeError: disk full" and closing["oldest_blocking_job_age_seconds"] >= 0
+    metrics = client.get("/metrics").json()["business_days"]
+    assert [(d["store_id"], d["business_date"]) for d in metrics["stalled_closes"]] == [("STORE-001", str(MONDAY))]
+
+    monkeypatch.setattr(sales_ledger, "add_to_daily_totals", real)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE processing_jobs SET next_attempt_at = now()"))
+    run_jobs()
+    assert close()[MONDAY] == "CLOSED" and day_row()["net_sales_minor"] == 450

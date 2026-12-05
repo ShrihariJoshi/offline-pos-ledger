@@ -4,17 +4,20 @@ from datetime import date
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from app.day_close import SNAPSHOT_COLUMNS, pending_eligible_jobs
+from app.day_close import SNAPSHOT_COLUMNS, closing_days, pending_eligible_jobs
 
 
 def daily_totals(conn: Connection, store_id: str, from_date: date, to_date: date) -> dict:
-    days = conn.execute(text("""
-        SELECT business_date, currency, t.gross_sales_minor, t.returns_minor, t.voids_minor,
-               t.void_return_reversals_minor, t.net_sales_minor, t.adjustment_count, t.adjustment_net_minor, updated_at,
-               d.status AS business_day_status, d.closed_at, d.status = 'CLOSED' AS is_final
-        FROM store_day_sales_totals t JOIN store_business_days d USING (store_id, business_date)
-        WHERE t.store_id = :store_id AND business_date BETWEEN :from_date AND :to_date
-        ORDER BY business_date, currency
+    # Every business day of the store, with zeros where nothing was posted.
+    days = conn.execute(text(f"""
+        SELECT d.business_date, s.currency, {", ".join(f"coalesce(t.{c}, 0) AS {c}" for c in SNAPSHOT_COLUMNS)},
+               t.updated_at, d.status AS business_day_status, d.closed_at, d.status = 'CLOSED' AS is_final
+        FROM store_business_days d
+        JOIN store_settings_versions s ON s.store_id = d.store_id AND s.version = d.settings_version
+        LEFT JOIN store_day_sales_totals t
+            ON t.store_id = d.store_id AND t.business_date = d.business_date AND t.currency = s.currency
+        WHERE d.store_id = :store_id AND d.business_date BETWEEN :from_date AND :to_date
+        ORDER BY d.business_date
     """), {"store_id": store_id, "from_date": from_date, "to_date": to_date}).mappings().all()
     return {"store_id": store_id, "from": from_date, "to": to_date,
             "days": [dict(day) for day in days], "freshness": freshness(conn, store_id)}
@@ -57,20 +60,15 @@ def business_day(conn: Connection, store_id: str, day: date) -> dict | None:
         "pending_eligible_jobs": pending_eligible_jobs(conn, store_id, row["scheduled_close_at"])
         if row["status"] != "CLOSED" else 0,
         "unresolved_references": unresolved,
+        "closing": next(iter(closing_days(conn, store_id, day)), None),  # why a CLOSING day still waits
     }
 
 
 def business_day_metrics(conn: Connection) -> dict:
     days = conn.execute(text("SELECT status, count(*) FROM store_business_days GROUP BY status")).all()
+    closing = closing_days(conn)
     closes = conn.execute(text("""
-        SELECT count(*) FILTER (WHERE status = 'CLOSING' AND EXISTS (
-                   SELECT 1 FROM processing_jobs j JOIN financial_event_context c
-                       ON c.store_id = j.store_id AND c.first_batch_id = j.batch_id
-                   WHERE j.status = 'PENDING' AND j.store_id = d.store_id
-                     AND c.first_received_at < d.scheduled_close_at)) AS closing_days_waiting_for_jobs,
-               extract(epoch FROM now() - min(closing_started_at) FILTER (WHERE status = 'CLOSING'))::int
-                   AS oldest_closing_age_seconds,
-               sum(close_attempts) AS close_attempts,
+        SELECT sum(close_attempts) AS close_attempts,
                sum(close_failures) AS close_failures,
                count(*) FILTER (WHERE status = 'CLOSED') AS successful_closes,
                max(closed_at) AS last_successful_close_at
@@ -82,7 +80,10 @@ def business_day_metrics(conn: Connection) -> dict:
     """)).mappings().one()
     rejected = conn.execute(text(
         "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM closed_day_write_rejections")).scalar_one()
-    return {"days_by_status": dict(days), **closes, **adjustments, "closed_day_write_rejections": rejected}
+    return {"days_by_status": dict(days), **closes, **adjustments, "closed_day_write_rejections": rejected,
+            "closing_days_waiting_for_jobs": sum(1 for d in closing if d["blocking_jobs"]),
+            "oldest_closing_age_seconds": max((d["closing_seconds"] for d in closing), default=None),
+            "stalled_closes": [d for d in closing if d["stalled"]]}
 
 
 def sales_ledger_metrics(conn: Connection) -> dict:

@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from app import db
+from app import config, db
 
 
 class StoreNotConfigured(Exception):
@@ -89,27 +89,36 @@ class Receipt:
     """Taken once the day locks are held: when the batch was accepted and which days that puts it in."""
     versions: list[SettingsVersion]
     received_at: datetime
+    horizon: datetime  # events dated after this are beyond the clock-skew tolerance
 
 
 def accept(conn: Connection, store_id: str, occurred: list[datetime]) -> Receipt:
-    """Locks every business day this batch's financial events touch, plus the current one."""
+    """Locks every business day this batch's financial events touch, plus the current one.
+
+    The store's receipt lock, held until commit, makes its batches commit in the order they are accepted.
+    """
+    conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('store_receipts'), hashtext(:store_id))"),
+                 {"store_id": store_id})
     lock_settings(conn, store_id)
     versions = load_versions(conn, store_id)
     if not versions:
         raise StoreNotConfigured(f"no settings for {store_id}")
-    days = {business_date(at, versions) for at in occurred}
-    days.add(business_date(database_now(conn), versions))
+    now = database_now(conn)
+    horizon = now + timedelta(seconds=config.FUTURE_EVENT_TOLERANCE_SECONDS)
+    days = {business_date(at, versions) for at in occurred if at <= horizon}
+    days.add(business_date(now, versions))
     lock_days(conn, store_id, days, versions)
     received_at = database_now(conn)
     if business_date(received_at, versions) not in days:  # the day changed while waiting for the locks
         lock_days(conn, store_id, {business_date(received_at, versions)}, versions)
-    return Receipt(versions, received_at)
+    return Receipt(versions, received_at, horizon)
 
 
 def record_context(conn: Connection, store_id: str, batch_id: UUID, receipt: Receipt, events: list[tuple]) -> None:
     """`events` are (event, referenced sale id) for the financial events this batch stored first."""
     if not events:
         return
+    seq = conn.execute(text("SELECT nextval('financial_receipt_seq')")).scalar_one()
     rows = []
     for event, referenced in events:
         economic = business_date(event.occurred_at, receipt.versions)
@@ -118,7 +127,8 @@ def record_context(conn: Connection, store_id: str, batch_id: UUID, receipt: Rec
                      "settings_version": version_for(economic, receipt.versions).version,
                      "economic_business_date": economic,
                      "received_business_date": business_date(receipt.received_at, receipt.versions),
-                     "referenced_event_id": referenced})
+                     "referenced_event_id": referenced, "receipt_seq": seq,
+                     "future_timestamp": event.occurred_at > receipt.horizon})
     conn.execute(db.financial_event_context.insert(), rows)
 
 

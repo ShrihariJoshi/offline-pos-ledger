@@ -70,4 +70,6 @@ financial_event_context = sa.Table(
     sa.Column("economic_business_date", sa.Date, nullable=False),
     sa.Column("received_business_date", sa.Date, nullable=False),
     sa.Column("referenced_event_id", UUID(as_uuid=True)),
+    sa.Column("receipt_seq", sa.BigInteger, nullable=False),
+    sa.Column("future_timestamp", sa.Boolean, nullable=False),
 )
