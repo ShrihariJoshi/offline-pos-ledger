@@ -6,7 +6,7 @@
 | Secrets scan | Done: development keys and tokens only, see [FINAL_ACCEPTANCE_REPORT.md](FINAL_ACCEPTANCE_REPORT.md#secrets-scan) |
 | Design document (1-2 pages) | Done: [design.md](design.md); detail in [architecture.md](architecture.md), [data_model.md](data_model.md) |
 | README: run steps, configuration, API reference, known limitations | Done |
-| Suites re-run after final docs changes | NOT RUN (docs-only changes; see report) |
+| Harness suite on final tree | 28 passed, 1 flaky (passed alone); other suites NOT RUN, no code changed |
 | Acceptance matrix with evidence | Done: [P2_ACCEPTANCE_MATRIX.md](P2_ACCEPTANCE_MATRIX.md) |
 | Final acceptance report | Done: [FINAL_ACCEPTANCE_REPORT.md](FINAL_ACCEPTANCE_REPORT.md) |
 | Test results with commands | Done: [test_results.md](test_results.md) |

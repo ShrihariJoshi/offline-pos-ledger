@@ -23,6 +23,13 @@ Machine: MacBook Air (Apple silicon), Docker Desktop, PostgreSQL 16 in container
 | Gift cards: 40 cards across 4 offline stores, overspend bounded and flagged | Pass | `harness/tests/test_gift_card_forty_cards.py`; report `harness/reports/gift_card_40_card_report.json` |
 | Loyalty convergence, 10M-event snapshots (Level 3) | Not built | |
 
+## Harness suite (final tree)
+
+Harness suite on the final tree, 09:21 to 09:35 IST, `.venv/bin/python -m pytest harness/tests -q`: **28 passed,
+1 failed in 783 s** (exit code 1). The failure, `test_store_system.py::test_killing_the_server_mid_stream_loses_and_duplicates_nothing`,
+was an `InterruptedError: [Errno 4]` in the test's own HTTP client during SSL setup, not an assertion. Re-run alone
+straight after: 1 passed in 32.3 s. Treated as flaky until it passes in a full run.
+
 ## Central suite
 
 `(cd central && ../.venv/bin/pytest)`, run alone on `central_test`: **156 passed in 44.1 s** at 09:00 IST,

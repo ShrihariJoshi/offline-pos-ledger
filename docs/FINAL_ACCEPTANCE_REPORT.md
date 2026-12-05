@@ -35,7 +35,8 @@ Verdict: **READY TO PACKAGE WITH DOCUMENTED LIMITATIONS**. The main gaps are the
 | Migrate + seed run automatically | PASS by inspection: `central-migrate` runs `alembic upgrade head && python -m app.seed_stores`; replicas and workers depend on it with `service_completed_successfully`; store edge runs its own `alembic upgrade head` before uvicorn; sync worker and simulator wait for store-edge to be healthy |
 | Fresh `cp .env.example .env && docker compose up --build` on empty volumes | NOT RUN: ~1.6 GB disk free and the harness suite was using the stack and `central_test` at the same time |
 | Secrets scan | PASS, see below |
-| Full test suites re-run after the final changes | NOT RUN by this check; last counts are in the matrix |
+| Harness suite on the final tree | 28 passed, 1 failed (EINTR in client SSL setup, not an assertion); the failed test passed alone in 32.3 s. Flaky, see [test_results.md](test_results.md) |
+| Central, store edge, contract/simulator suites re-run | NOT RUN (no code in them changed); baseline 156 / 57 / 19 passed |
 
 ## Secrets scan
 
@@ -54,9 +55,9 @@ No secret was removed or rotated; nothing in the history needed it.
 ## Not run before submission
 
 Written in this pass: `design.md`, `architecture.md`, `data_model.md`, README API reference and configuration
-table. Not run, by decision, before the deadline: the suites after these docs-only changes (no application
-code changed) and the fresh-volume start under a separate project name. Last recorded counts are in the matrix
-(central 156, store edge 57, contract + simulator 19, harness 27, on the baseline tree). Commands to run later:
+table. Not run, by decision, before the deadline: the central, store edge and contract/simulator suites (no code in them
+changed; baseline counts 156, 57 and 19 passed) and the fresh-volume start under a separate project name. The
+harness suite did run on the final tree: 28 passed, 1 flaky failure that passed alone. Commands to run later:
 
 ```bash
 docker compose stop && docker compose -p p2-fresh up --build -d --wait   # host ports are shared with the main stack

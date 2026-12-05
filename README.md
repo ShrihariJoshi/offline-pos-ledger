@@ -178,6 +178,8 @@ they differ. The live table, the ledger and the closed-day triggers are never mo
 - **Gift-card permits**: no release/revocation API; an unused permit's escrow stays reserved at central even
   after it expires, because release needs the store's confirmation (conservative). The edge imports permits through `POST /api/v1/gift-cards/permits`; the sync
   worker does not fetch them. Gift-card tender totals are not in the day-close hash (by design: not revenue).
+- **Flaky harness test**: `test_killing_the_server_mid_stream_loses_and_duplicates_nothing` failed once in the
+  full harness run (EINTR in the client's SSL setup, not an assertion) and passed alone.
 - **Fresh-volume clean start** was not re-run on submission day (low disk and a concurrent test run).
 - **Security**: store and terminal auth are static bearer tokens from the environment. Every token and key in
   `docker-compose.yml`, `.env.example` and the harness is a development value, predictable on purpose; set

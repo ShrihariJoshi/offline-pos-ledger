@@ -5,7 +5,13 @@ PASS means the named test or command was executed on this machine and passed. NO
 executed; NOT BUILT means no code exists for it; DEFERRED is out of the Level 1 + 2 scope.
 
 Suite counts last run on the baseline tree (before this matrix): central 156, store edge 57,
-event contract and simulator 19, harness 27, all passing. They were not re-run after the changes listed at the end.
+event contract and simulator 19, harness 27, all passing.
+
+Harness re-run on the final tree (09:21 to 09:35 IST, `.venv/bin/python -m pytest harness/tests -q`):
+**28 passed, 1 failed in 783 s**. The failure was `test_store_system.py::test_killing_the_server_mid_stream_loses_and_duplicates_nothing`,
+an `InterruptedError: [Errno 4]` while the test's own HTTP client was setting up SSL, not an assertion. Run alone
+straight after, it passed (1 passed in 32.3 s). Treat it as flaky until it passes in a full run. Central, store edge
+and event contract/simulator suites were not re-run (no code in them changed).
 
 | Requirement | Implemented in | Proved by | Latest result |
 |---|---|---|---|
